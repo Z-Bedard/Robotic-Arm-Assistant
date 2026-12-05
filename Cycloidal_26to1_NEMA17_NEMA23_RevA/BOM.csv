@@ -1,0 +1,29 @@
+Component,Quantity,Specification,Notes
+Ring pins,27,4 x 30 mm hardened ground steel dowels,Measure actual length; shim to minimize float
+Output shoulder screws,6,5 mm shoulder x 16 mm; M4 x 8 thread; 9 mm head,Elesa Ganter ISO7379-5-M4-16 or dimensional equivalent
+Output captive nuts,6,M4 steel hex AF7,Fit in carrier channels
+Input bearings,2,608-2Z or 2RS 8 x 22 x 7,Verify face contact and load rating
+Eccentric bearings,2,6801 or 61801 12 x 21 x 5,Verify bearing supplier specs
+Output bearings,2,6810 or 61810 50 x 65 x 7,Verify moment loads and bearing mounting fits
+Steel input shaft,1,Nominal STEP; 8 mm ends and 12 mm opposed eccentric journals,Machine and detail retention before powered build
+Eccentric washers,2,14 OD x 1; 8.1 ID; offset 0.75,See STEP A and B; tune axial stack
+Shaft spacers,2,8.1 ID approx 10.5 OD; lengths 7.9 and 2.6,Steel; tune fit and race contact
+Outer race spacer rear,1,64.8 OD x 62 ID x 1,Steel; verify race contact
+Outer race spacer middle,1,64.8 OD x 62 ID x 4,Steel; verify race contact
+Inner race spacer rear,1,52.5 OD x 50.15 ID x 1,Steel; verify race contact
+Inner race spacer middle,1,52.5 OD x 50.15 ID x 4,Steel; verify race contact
+Outer race end shim,As needed,Approx 0.2 mm x outer race annulus,Measure stack; no unwanted preload
+Housing through rods,8,M4 approx 115 mm threaded steel rod,Trim according to motor standoff and washer stack
+Tie rod nuts,16,M4 steel,Use appropriate locking arrangement
+Tie rod washers,16,M4 steel flat,Protect printed faces
+Motor standoffs,8,30 mm long; 4.4 ID; 7 OD metal,Adjust for coupling geometry
+Motor coupling,1,Metal clamp/flexible 5 to 8 or 6.35 to 8 mm,Verify motor shaft length and OD
+Motor bolts,4,M3 for NEMA17 or M5 for NEMA23,Length and nuts according to motor datasheet
+Rear retainer inserts,4,M3 heat-set inserts approx 4.1 mm pilot,Verify vendor spec
+Rear retainer bolts,4,M3 length to suit 3 mm retainer,Check bearing/coupling clearance
+Front retainer inserts,3,M2.5 heat-set inserts approx 3.5 mm pilot,Verify supplier; prefer machined metal carrier
+Front retainer bolts,3,M2.5 flush countersunk,Head OD max 5.1 and flush
+Output cap inserts,6,M4 heat-set inserts approx 5.5 mm pilot,Use qualified metal carrier for high load
+Output cap bolts,6,M4 length to suit cap and link,Verify thread engagement
+Shaft axial retention hardware,As needed,Steel clamp/retainer and front shaft stop,Requires engineering detail; see README
+Lubricant,As needed,Compatible with nylon and bearing seals,Consult material supplier

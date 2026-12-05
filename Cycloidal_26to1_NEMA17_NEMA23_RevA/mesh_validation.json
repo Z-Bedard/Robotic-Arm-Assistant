@@ -1,0 +1,314 @@
+{
+  "01_rear_plate": {
+    "qty": 1,
+    "material": "PA-CF",
+    "dimensions_mm": [
+      85.981,
+      85.99,
+      10.0
+    ],
+    "volume_cm3": 51.717,
+    "triangles": 17672,
+    "watertight": true,
+    "note": "608 bearing pocket opens toward motor; 27 blind pin holes face chamber."
+  },
+  "02_ring_chamber": {
+    "qty": 1,
+    "material": "PA-CF",
+    "dimensions_mm": [
+      85.981,
+      85.99,
+      22.0
+    ],
+    "volume_cm3": 40.428,
+    "triangles": 4232,
+    "watertight": true,
+    "note": ""
+  },
+  "03_disc_A": {
+    "qty": 1,
+    "material": "unfilled engineering nylon",
+    "dimensions_mm": [
+      60.851,
+      61.26,
+      5.5
+    ],
+    "volume_cm3": 12.31,
+    "triangles": 13784,
+    "watertight": true,
+    "note": "26 lobes, cam +X phase at assembly zero."
+  },
+  "04_disc_B": {
+    "qty": 1,
+    "material": "unfilled engineering nylon",
+    "dimensions_mm": [
+      61.26,
+      60.851,
+      5.5
+    ],
+    "volume_cm3": 12.31,
+    "triangles": 13784,
+    "watertight": true,
+    "note": "Profile indexed -180/26 degrees relative to A; output holes remain aligned."
+  },
+  "05_front_pin_bridge": {
+    "qty": 1,
+    "material": "PA-CF",
+    "dimensions_mm": [
+      85.981,
+      85.99,
+      7.0
+    ],
+    "volume_cm3": 20.651,
+    "triangles": 15572,
+    "watertight": true,
+    "note": ""
+  },
+  "06_output_bearing_housing": {
+    "qty": 1,
+    "material": "PA-CF",
+    "dimensions_mm": [
+      85.981,
+      85.99,
+      19.2
+    ],
+    "volume_cm3": 45.062,
+    "triangles": 4232,
+    "watertight": true,
+    "note": ""
+  },
+  "07_outer_race_rear_spacer": {
+    "qty": 1,
+    "material": "PA-CF",
+    "dimensions_mm": [
+      64.785,
+      64.793,
+      1.0
+    ],
+    "volume_cm3": 0.279,
+    "triangles": 840,
+    "watertight": true,
+    "note": "Trial spacer; replace with steel shim, check outer race contact."
+  },
+  "08_outer_race_middle_spacer": {
+    "qty": 1,
+    "material": "PA-CF",
+    "dimensions_mm": [
+      64.785,
+      64.793,
+      4.0
+    ],
+    "volume_cm3": 1.115,
+    "triangles": 840,
+    "watertight": true,
+    "note": "Trial spacer; replace with steel shim, check outer race contact."
+  },
+  "09_inner_race_rear_spacer": {
+    "qty": 1,
+    "material": "PA-CF",
+    "dimensions_mm": [
+      52.488,
+      52.494,
+      1.0
+    ],
+    "volume_cm3": 0.189,
+    "triangles": 840,
+    "watertight": true,
+    "note": "Trial spacer; replace with steel shim, check inner race contact."
+  },
+  "10_inner_race_middle_spacer": {
+    "qty": 1,
+    "material": "PA-CF",
+    "dimensions_mm": [
+      52.488,
+      52.494,
+      4.0
+    ],
+    "volume_cm3": 0.757,
+    "triangles": 840,
+    "watertight": true,
+    "note": "Trial spacer; replace with steel shim, check inner race contact."
+  },
+  "11_output_carrier": {
+    "qty": 1,
+    "material": "PA-CF",
+    "dimensions_mm": [
+      54.988,
+      54.994,
+      27.2
+    ],
+    "volume_cm3": 43.179,
+    "triangles": 8568,
+    "watertight": true,
+    "note": "Six M4 nuts down hex channels; front 6 holes for M4 heat-set inserts (verify supplier size). 608 pocket opens rear."
+  },
+  "12_fixed_front_retainer": {
+    "qty": 1,
+    "material": "PA-CF",
+    "dimensions_mm": [
+      85.981,
+      85.99,
+      4.0
+    ],
+    "volume_cm3": 10.666,
+    "triangles": 4232,
+    "watertight": true,
+    "note": ""
+  },
+  "13_rotating_output_cap": {
+    "qty": 1,
+    "material": "PA-CF",
+    "dimensions_mm": [
+      57.987,
+      57.994,
+      6.2
+    ],
+    "volume_cm3": 14.656,
+    "triangles": 4224,
+    "watertight": true,
+    "note": "Link mounts via six M4 through bolts into carrier inserts; avoid covering center if shaft protrudes."
+  },
+  "14_motor_plate_NEMA17": {
+    "qty": 1,
+    "material": "PA-CF",
+    "dimensions_mm": [
+      85.981,
+      85.99,
+      8.0
+    ],
+    "volume_cm3": 43.103,
+    "triangles": 6348,
+    "watertight": true,
+    "note": "31 mm square pattern, 22 mm pilot recess; metal flexible coupling 5 to 8 mm, motor shaft projection must be checked."
+  },
+  "14_motor_plate_NEMA23": {
+    "qty": 1,
+    "material": "PA-CF",
+    "dimensions_mm": [
+      85.981,
+      85.99,
+      8.0
+    ],
+    "volume_cm3": 40.719,
+    "triangles": 6348,
+    "watertight": true,
+    "note": "47.14 mm square pattern, 38.1 mm pilot recess; metal flexible coupling 6.35 to 8 mm, motor shaft projection must be checked."
+  },
+  "15_trial_cam_A": {
+    "qty": 1,
+    "material": "PA-CF, fit test ONLY",
+    "dimensions_mm": [
+      11.897,
+      11.899,
+      5.0
+    ],
+    "volume_cm3": 0.302,
+    "triangles": 776,
+    "watertight": true,
+    "note": "Not rated for powered operation; use steel machined shaft for load."
+  },
+  "15_trial_cam_B": {
+    "qty": 1,
+    "material": "PA-CF, fit test ONLY",
+    "dimensions_mm": [
+      11.897,
+      11.899,
+      5.0
+    ],
+    "volume_cm3": 0.302,
+    "triangles": 776,
+    "watertight": true,
+    "note": "Not rated for powered operation; use steel machined shaft for load."
+  },
+  "18_rear_input_bearing_retainer": {
+    "qty": 1,
+    "material": "PA-CF",
+    "dimensions_mm": [
+      35.992,
+      35.996,
+      3.0
+    ],
+    "volume_cm3": 2.048,
+    "triangles": 2536,
+    "watertight": true,
+    "note": "M3 inserts in rear plate; verify race contact."
+  },
+  "19_front_input_bearing_retainer": {
+    "qty": 1,
+    "material": "PA-CF",
+    "dimensions_mm": [
+      32.993,
+      32.996,
+      3.0
+    ],
+    "volume_cm3": 1.591,
+    "triangles": 3696,
+    "watertight": true,
+    "note": "Flush M2.5 countersunk heads facing discs; verify race contact. Install before disc stack."
+  },
+  "16_disc_bore_coupon": {
+    "qty": 1,
+    "material": "same as discs",
+    "dimensions_mm": [
+      76.0,
+      40.0,
+      5.0
+    ],
+    "volume_cm3": 9.933,
+    "triangles": 1284,
+    "watertight": true,
+    "note": "From X negative to positive: 20.95, 21.15, 21.35 mm. Adjust slicer hole compensation."
+  },
+  "17_pin_fit_coupon": {
+    "qty": 1,
+    "material": "PA-CF",
+    "dimensions_mm": [
+      40.0,
+      25.0,
+      5.0
+    ],
+    "volume_cm3": 4.802,
+    "triangles": 1284,
+    "watertight": true,
+    "note": "From X negative to positive: 3.95, 4.10, 4.25 mm."
+  },
+  "20_608_bore_coupon": {
+    "qty": 1,
+    "material": "PA-CF",
+    "dimensions_mm": [
+      76.0,
+      40.0,
+      5.0
+    ],
+    "volume_cm3": 9.423,
+    "triangles": 1284,
+    "watertight": true,
+    "note": "From X negative to positive: 21.95, 22.15, 22.35 mm."
+  },
+  "21_output_bearing_seat_coupon": {
+    "qty": 1,
+    "material": "PA-CF",
+    "dimensions_mm": [
+      74.983,
+      74.992,
+      5.0
+    ],
+    "volume_cm3": 5.392,
+    "triangles": 840,
+    "watertight": true,
+    "note": "Verify OD housing fit; adjust CAD or slicer."
+  },
+  "22_output_journal_coupon": {
+    "qty": 1,
+    "material": "PA-CF",
+    "dimensions_mm": [
+      49.839,
+      49.844,
+      5.0
+    ],
+    "volume_cm3": 2.496,
+    "triangles": 840,
+    "watertight": true,
+    "note": "Verify 50 mm bearing ID fit; adjust CAD or slicer."
+  }
+}
