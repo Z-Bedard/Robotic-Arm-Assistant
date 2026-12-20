@@ -1,0 +1,128 @@
+[
+  {
+    "file": "01_Bearing_Seat_24mm.stl",
+    "dimensions_mm": [
+      94.0,
+      74.0,
+      5.46
+    ],
+    "cad_volume_cm3": 20.92,
+    "mesh_volume_cm3": 20.92,
+    "triangles": 29206,
+    "manifold": true,
+    "stl_shells": 1,
+    "mesh_connected_components": 1
+  },
+  {
+    "file": "02_Screw_Clearance_M3_M4_M5.stl",
+    "dimensions_mm": [
+      82.0,
+      49.0,
+      4.46
+    ],
+    "cad_volume_cm3": 15.07,
+    "mesh_volume_cm3": 15.07,
+    "triangles": 129858,
+    "manifold": true,
+    "stl_shells": 1,
+    "mesh_connected_components": 1
+  },
+  {
+    "file": "03_Output_Pin_Orbital_Holes.stl",
+    "dimensions_mm": [
+      82.0,
+      25.0,
+      5.46
+    ],
+    "cad_volume_cm3": 8.84,
+    "mesh_volume_cm3": 8.84,
+    "triangles": 45404,
+    "manifold": true,
+    "stl_shells": 1,
+    "mesh_connected_components": 1
+  },
+  {
+    "file": "04_M4_H8_Heat_Set_Inserts.stl",
+    "dimensions_mm": [
+      73.0,
+      19.0,
+      12.96
+    ],
+    "cad_volume_cm3": 16.15,
+    "mesh_volume_cm3": 16.15,
+    "triangles": 34302,
+    "manifold": true,
+    "stl_shells": 1,
+    "mesh_connected_components": 1
+  },
+  {
+    "file": "05_M5_H8_Heat_Set_Inserts.stl",
+    "dimensions_mm": [
+      83.0,
+      21.0,
+      12.96
+    ],
+    "cad_volume_cm3": 20.13,
+    "mesh_volume_cm3": 20.13,
+    "triangles": 46522,
+    "manifold": true,
+    "stl_shells": 1,
+    "mesh_connected_components": 1
+  },
+  {
+    "file": "06_Motor_D_Shaft_Bores_NEMA17_NEMA23.stl",
+    "dimensions_mm": [
+      104.0,
+      38.0,
+      7.5
+    ],
+    "cad_volume_cm3": 25.44,
+    "mesh_volume_cm3": 25.44,
+    "triangles": 135292,
+    "manifold": true,
+    "stl_shells": 1,
+    "mesh_connected_components": 1
+  },
+  {
+    "file": "07_Bearing_Journal_15mm.stl",
+    "dimensions_mm": [
+      111.0,
+      29.0,
+      9.3
+    ],
+    "cad_volume_cm3": 15.45,
+    "mesh_volume_cm3": 15.45,
+    "triangles": 31230,
+    "manifold": true,
+    "stl_shells": 1,
+    "mesh_connected_components": 1
+  },
+  {
+    "file": "08_Journal_Adapter_12mm_Bores.stl",
+    "dimensions_mm": [
+      81.0,
+      27.0,
+      5.46
+    ],
+    "cad_volume_cm3": 8.01,
+    "mesh_volume_cm3": 8.01,
+    "triangles": 25738,
+    "manifold": true,
+    "stl_shells": 1,
+    "mesh_connected_components": 1
+  },
+  {
+    "file": "09_Journal_Adapter_12mm_Posts.stl",
+    "dimensions_mm": [
+      90.0,
+      26.0,
+      8.3
+    ],
+    "cad_volume_cm3": 10.03,
+    "mesh_volume_cm3": 10.02,
+    "triangles": 29886,
+    "manifold": true,
+    "stl_shells": 1,
+    "mesh_connected_components": 1
+  }
+]
