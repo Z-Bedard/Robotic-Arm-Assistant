@@ -1,0 +1,31 @@
+# Build directories
+build/
+Debug/
+Release/
+
+# CMake artifacts
+CMakeCache.txt
+CMakeFiles/
+CMakeUserPresets.json
+compile_commands.json
+
+# Embedded build artifacts
+*.o
+*.obj
+*.elf
+*.hex
+*.bin
+*.map
+*.d
+
+# STM32CubeIDE workspace metadata
+.metadata/
+
+# Python artifacts
+__pycache__/
+*.pyc
+.venv/
+
+# ROS 2 generated directories
+install/
+log/
