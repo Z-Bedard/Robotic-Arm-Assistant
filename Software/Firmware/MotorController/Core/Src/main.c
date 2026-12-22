@@ -64,6 +64,18 @@ HAL_StatusTypeDef readback_status = HAL_ERROR;
 HAL_StatusTypeDef restore_status = HAL_ERROR;
 HAL_StatusTypeDef restore_read_status = HAL_ERROR;
 
+HAL_StatusTypeDef microstep_status = HAL_ERROR;
+HAL_StatusTypeDef microstep_read_status = HAL_ERROR;
+
+uint16_t microstep_ctrl_reg = 0;
+
+HAL_StatusTypeDef current_status = HAL_ERROR;
+HAL_StatusTypeDef current_ctrl_status = HAL_ERROR;
+HAL_StatusTypeDef current_torque_status = HAL_ERROR;
+
+uint16_t current_ctrl_reg = 0;
+uint16_t current_torque_reg = 0;
+
 bool write_test_passed = false;
 /* USER CODE END PV */
 
@@ -138,45 +150,15 @@ int main(void)
           DRV8711_REG_TORQUE,
           &torque_reg
       );
+ 
+      microstep_status = DRV8711_SetMicrostepping(&motor1, DRV8711_MICROSTEP_32);
+      microstep_read_status = DRV8711_ReadRegister(&motor1, DRV8711_REG_CTRL, &microstep_ctrl_reg);
+  
+      current_status = DRV8711_SetCurrentLimit(&motor1, 1000);
+      current_ctrl_status = DRV8711_ReadRegister(&motor1, DRV8711_REG_CTRL, &current_ctrl_reg);
+      current_torque_status = DRV8711_ReadRegister(&motor1, DRV8711_REG_TORQUE, &current_torque_reg);
   }
-
-  if (ctrl_status == HAL_OK && ctrl_reg == 0xC10U)
-  {
-    // Change microstepping from 1/4 to 1/8.
-    write_status = DRV8711_WriteRegister(
-        &motor1,
-        DRV8711_REG_CTRL,
-        0xC18U
-    );
-
-    // Read the modified register.
-    readback_status = DRV8711_ReadRegister(
-        &motor1,
-        DRV8711_REG_CTRL,
-        &ctrl_test_readback
-    );
-
-    // Restore the original configuration.
-    restore_status = DRV8711_WriteRegister(
-        &motor1,
-        DRV8711_REG_CTRL,
-        ctrl_reg
-    );
-
-    restore_read_status = DRV8711_ReadRegister(
-        &motor1,
-        DRV8711_REG_CTRL,
-        &ctrl_restored
-    );
-
-    write_test_passed =
-        (write_status == HAL_OK) &&
-        (readback_status == HAL_OK) &&
-        (ctrl_test_readback == 0xC18U) &&
-        (restore_status == HAL_OK) &&
-        (restore_read_status == HAL_OK) &&
-        (ctrl_restored == ctrl_reg);
-  }
+ 
   /* USER CODE END 2 */
 
   /* Infinite loop */

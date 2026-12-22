@@ -1,10 +1,29 @@
 #include "drv8711.h"
+#include "stm32f4xx_hal_def.h"
 #include <stddef.h>
+#include <stdint.h>
 
 #define DRV8711_READ_BIT   0x8000U
 #define DRV8711_DATA_MASK  0x0FFFU
 #define DRV8711_ADDR_SHIFT 12U
 #define DRV8711_TIMEOUT_MS 10U
+
+// Microstep Macros
+#define DRV8711_CTRL_MODE_MASK  0x0078U
+#define DRV8711_CTRL_MODE_SHIFT 3U
+#define DRV8711_CTRL_ENBL_MASK  0x0001U
+#define DRV8711_CTRL_RSTEP_MASK 0x0004U
+
+// Current Limit Macros
+#define DRV8711_CTRL_ISGAIN_MASK   0x0300U
+#define DRV8711_CTRL_ISGAIN_SHIFT  8U
+#define DRV8711_TORQUE_MASK       0x00FFU
+#define DRV8711_SMPLTH_MASK       0x0700U
+#define DRV8711_RSENSE_MOHM       30U
+#define DRV8711_ISGAIN            20U
+#define DRV8711_ISGAIN_CONFIG     2U
+#define DRV8711_MAX_CURRENT_MA    4000U
+
 
 HAL_StatusTypeDef DRV8711_Init(DRV8711_Handle *driver) {
     if (driver == NULL || driver->hspi == NULL || driver->cs_port == NULL) {
@@ -61,4 +80,113 @@ HAL_StatusTypeDef DRV8711_ReadRegister(DRV8711_Handle *driver, DRV8711_Register 
     }
 
     return status;
+}
+
+HAL_StatusTypeDef DRV8711_SetMicrostepping(DRV8711_Handle *driver, DRV8711_MicrostepMode mode) {
+    if ((unsigned int)mode > DRV8711_MICROSTEP_256) {
+        return HAL_ERROR;
+    }
+
+    uint16_t ctrl;
+
+    HAL_StatusTypeDef status = DRV8711_ReadRegister(driver, DRV8711_REG_CTRL, &ctrl);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    if (ctrl & DRV8711_CTRL_ENBL_MASK) {
+        return HAL_BUSY;
+    }
+
+    ctrl &= ~DRV8711_CTRL_MODE_MASK; // Clear the existing microstepping bits.
+    ctrl &= ~DRV8711_CTRL_RSTEP_MASK; // Ensure we don't issue a software step.
+    ctrl |= ((uint16_t)mode << DRV8711_CTRL_MODE_SHIFT); // Insert the requested microstepping mode.
+
+    // Write the updated configuration.
+    status = DRV8711_WriteRegister(driver, DRV8711_REG_CTRL, ctrl);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    uint16_t readback;
+    status = DRV8711_ReadRegister(driver, DRV8711_REG_CTRL, &readback);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    if ((readback & ~DRV8711_CTRL_RSTEP_MASK) != ctrl) {
+        return HAL_ERROR;
+    }
+
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef DRV8711_SetCurrentLimit(DRV8711_Handle *driver, uint16_t current_mA) {
+    if (current_mA == 0 || current_mA > DRV8711_MAX_CURRENT_MA) {
+        return HAL_ERROR;
+    }
+
+    uint16_t ctrl;
+    uint16_t torque_reg;
+    uint16_t readback;
+
+    HAL_StatusTypeDef status;
+    status = DRV8711_ReadRegister(driver, DRV8711_REG_CTRL, &ctrl);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    if (ctrl & DRV8711_CTRL_ENBL_MASK) {
+        return HAL_BUSY;
+    }
+
+    // Calculate and validate theoretical torque
+    uint32_t torque_value = ((uint32_t)current_mA * 256U * DRV8711_ISGAIN * DRV8711_RSENSE_MOHM) / 2750000U;
+    if (torque_value == 0U || torque_value > DRV8711_TORQUE_MASK) {
+        return HAL_ERROR;
+    }
+
+    status = DRV8711_ReadRegister(driver, DRV8711_REG_TORQUE, &torque_reg);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    ctrl &= ~DRV8711_CTRL_ISGAIN_MASK;
+    ctrl &= ~DRV8711_CTRL_RSTEP_MASK;
+    ctrl |= (DRV8711_ISGAIN_CONFIG << DRV8711_CTRL_ISGAIN_SHIFT);
+
+    torque_reg &= DRV8711_SMPLTH_MASK;
+    torque_reg |= (uint16_t)torque_value;
+
+    // Write updated ctrl
+    status = DRV8711_WriteRegister(driver, DRV8711_REG_CTRL, ctrl);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    // Write updated torque
+    status = DRV8711_WriteRegister(driver, DRV8711_REG_TORQUE, torque_reg);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    // Verify ctrl
+    status = DRV8711_ReadRegister(driver, DRV8711_REG_CTRL, &readback);
+    if (status != HAL_OK) {
+        return status;
+    }
+    if ((readback & ~DRV8711_CTRL_RSTEP_MASK) != ctrl) {
+        return HAL_ERROR;
+    }
+
+    // Verify Torque
+    status = DRV8711_ReadRegister(driver, DRV8711_REG_TORQUE, &readback);
+    if (status != HAL_OK) {
+        return status;
+    }
+    if(readback != torque_reg) {
+        return HAL_ERROR;
+    }
+
+    return HAL_OK;
 }
