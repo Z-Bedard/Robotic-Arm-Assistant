@@ -1,0 +1,19 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Debug MotorController",
+            "type": "stlinkgdbtarget",
+            "request": "launch",
+            "cwd": "${workspaceFolder}/Software/Firmware/MotorController",
+            "deviceName": "STM32F401RET6",
+            "deviceCore": "Cortex-M4",
+            "runEntry": "main",
+            "imagesAndSymbols": [
+                {
+                    "imageFileName": "${workspaceFolder}/Software/Firmware/MotorController/build/Debug/MotorController.elf"
+                }
+            ]
+        }
+    ]
+}

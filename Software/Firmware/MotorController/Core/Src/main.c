@@ -54,6 +54,17 @@ uint16_t torque_reg = 0;
 HAL_StatusTypeDef init_status;
 HAL_StatusTypeDef ctrl_status;
 HAL_StatusTypeDef torque_status;
+
+uint16_t ctrl_test_readback = 0;
+uint16_t ctrl_restored = 0;
+
+HAL_StatusTypeDef write_status = HAL_ERROR;
+HAL_StatusTypeDef readback_status = HAL_ERROR;
+
+HAL_StatusTypeDef restore_status = HAL_ERROR;
+HAL_StatusTypeDef restore_read_status = HAL_ERROR;
+
+bool write_test_passed = false;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -108,6 +119,14 @@ int main(void)
 
   if (init_status == HAL_OK)
   {
+      HAL_GPIO_WritePin(
+          Motor1_SLEEP_GPIO_Port,
+          Motor1_SLEEP_Pin,
+          GPIO_PIN_SET
+      );
+
+      HAL_Delay(10);
+
       ctrl_status = DRV8711_ReadRegister(
           &motor1,
           DRV8711_REG_CTRL,
@@ -119,6 +138,44 @@ int main(void)
           DRV8711_REG_TORQUE,
           &torque_reg
       );
+  }
+
+  if (ctrl_status == HAL_OK && ctrl_reg == 0xC10U)
+  {
+    // Change microstepping from 1/4 to 1/8.
+    write_status = DRV8711_WriteRegister(
+        &motor1,
+        DRV8711_REG_CTRL,
+        0xC18U
+    );
+
+    // Read the modified register.
+    readback_status = DRV8711_ReadRegister(
+        &motor1,
+        DRV8711_REG_CTRL,
+        &ctrl_test_readback
+    );
+
+    // Restore the original configuration.
+    restore_status = DRV8711_WriteRegister(
+        &motor1,
+        DRV8711_REG_CTRL,
+        ctrl_reg
+    );
+
+    restore_read_status = DRV8711_ReadRegister(
+        &motor1,
+        DRV8711_REG_CTRL,
+        &ctrl_restored
+    );
+
+    write_test_passed =
+        (write_status == HAL_OK) &&
+        (readback_status == HAL_OK) &&
+        (ctrl_test_readback == 0xC18U) &&
+        (restore_status == HAL_OK) &&
+        (restore_read_status == HAL_OK) &&
+        (ctrl_restored == ctrl_reg);
   }
   /* USER CODE END 2 */
 
