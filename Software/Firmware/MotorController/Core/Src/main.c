@@ -77,6 +77,10 @@ uint16_t current_ctrl_reg = 0;
 uint16_t current_torque_reg = 0;
 
 bool write_test_passed = false;
+
+DRV8711_FaultStatus motor1_faults = {0};
+HAL_StatusTypeDef fault_status = HAL_ERROR;
+HAL_StatusTypeDef fault_clear_status = HAL_ERROR;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -127,6 +131,9 @@ int main(void)
   motor1.cs_port = Motor1_CS_GPIO_Port;
   motor1.cs_pin = Motor1_CS_Pin;
 
+  motor1.fault_port = Motor1_FAULT_GPIO_Port;
+  motor1.fault_pin = Motor1_FAULT_Pin;
+
   init_status = DRV8711_Init(&motor1);
 
   if (init_status == HAL_OK)
@@ -157,6 +164,28 @@ int main(void)
       current_status = DRV8711_SetCurrentLimit(&motor1, 1000);
       current_ctrl_status = DRV8711_ReadRegister(&motor1, DRV8711_REG_CTRL, &current_ctrl_reg);
       current_torque_status = DRV8711_ReadRegister(&motor1, DRV8711_REG_TORQUE, &current_torque_reg);
+      fault_status = DRV8711_ReadFaultStatus(&motor1, &motor1_faults);
+  
+    // if (fault_status == HAL_OK &&
+    //     motor1_faults.raw_status == DRV8711_STATUS_UVLO &&
+    //     !motor1_faults.fault_pin_active &&
+    //     current_ctrl_status == HAL_OK &&
+    //     current_status == HAL_OK &&
+    //     !(current_ctrl_reg & 0x0001U))
+    // {
+    //     fault_clear_status = DRV8711_WriteRegister(
+    //         &motor1,
+    //         DRV8711_REG_STATUS,
+    //         0x0000U
+    //     );
+
+    //     HAL_Delay(10);
+
+    //     fault_status = DRV8711_ReadFaultStatus(
+    //         &motor1,
+    //         &motor1_faults
+    //     );
+    // }    
   }
  
   /* USER CODE END 2 */

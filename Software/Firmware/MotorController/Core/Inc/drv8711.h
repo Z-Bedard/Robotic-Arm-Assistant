@@ -6,6 +6,19 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+// Fault values
+#define DRV8711_STATUS_OTS       0x0001U
+#define DRV8711_STATUS_AOCP      0x0002U
+#define DRV8711_STATUS_BOCP      0x0004U
+#define DRV8711_STATUS_APDF      0x0008U
+#define DRV8711_STATUS_BPDF      0x0010U
+#define DRV8711_STATUS_UVLO      0x0020U
+#define DRV8711_STATUS_STD       0x0040U
+#define DRV8711_STATUS_STDLAT    0x0080U
+
+#define DRV8711_STATUS_FAULT_MASK 0x003FU
+#define DRV8711_STATUS_STALL_MASK 0x00C0U
+
 /* Register addresses */
 
 typedef enum {
@@ -37,7 +50,18 @@ typedef struct {
     SPI_HandleTypeDef *hspi;
     GPIO_TypeDef *cs_port;
     uint16_t cs_pin;
+    GPIO_TypeDef *fault_port;
+    uint16_t fault_pin;
 } DRV8711_Handle;
+
+typedef struct {
+    uint16_t raw_status;
+    uint16_t fault_flags;
+    uint16_t stall_flags;
+    bool fault_pin_active;
+    bool fault_active;
+    bool stall_detected;
+} DRV8711_FaultStatus;
 
 /* Public function declarations */
 
@@ -47,5 +71,6 @@ HAL_StatusTypeDef DRV8711_ReadRegister(DRV8711_Handle *driver, DRV8711_Register 
 
 HAL_StatusTypeDef DRV8711_SetMicrostepping(DRV8711_Handle *driver, DRV8711_MicrostepMode mode);
 HAL_StatusTypeDef DRV8711_SetCurrentLimit(DRV8711_Handle *driver, uint16_t current_mA);
+HAL_StatusTypeDef DRV8711_ReadFaultStatus(DRV8711_Handle *driver, DRV8711_FaultStatus *faults);
 
 #endif

@@ -1,5 +1,6 @@
 #include "drv8711.h"
 #include "stm32f4xx_hal_def.h"
+#include "stm32f4xx_hal_gpio.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -187,6 +188,41 @@ HAL_StatusTypeDef DRV8711_SetCurrentLimit(DRV8711_Handle *driver, uint16_t curre
     if(readback != torque_reg) {
         return HAL_ERROR;
     }
+
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef DRV8711_ReadFaultStatus(DRV8711_Handle *driver, DRV8711_FaultStatus *faults) {
+    if (faults == NULL) {
+        return HAL_ERROR;
+    }
+
+    // Assume fault until read says otherwise
+    *faults = (DRV8711_FaultStatus){0};
+    faults->fault_active = true;
+
+    if (driver == NULL || driver->fault_port == NULL || driver->fault_pin == 0U) {
+        return HAL_ERROR;
+    }
+
+    // Check fault pin
+    faults->fault_pin_active = HAL_GPIO_ReadPin(driver->fault_port, driver->fault_pin) == GPIO_PIN_RESET;
+
+    // Read status register
+    HAL_StatusTypeDef status = DRV8711_ReadRegister(driver, DRV8711_REG_STATUS, &faults->raw_status);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    // Extract hardware fault and stall detection bits
+    faults->fault_flags = faults->raw_status & DRV8711_STATUS_FAULT_MASK;
+    faults->stall_flags = faults->raw_status & DRV8711_STATUS_STALL_MASK;
+
+    // Determine hardware fault status
+    faults->fault_active = faults->fault_pin_active || (faults->fault_flags != 0U);
+
+    // Determine stall status
+    faults->stall_detected = (faults->stall_flags != 0U);
 
     return HAL_OK;
 }
