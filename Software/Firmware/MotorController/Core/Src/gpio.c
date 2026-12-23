@@ -49,7 +49,7 @@ void MX_GPIO_Init(void)
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOB, Motor1_CS_Pin|Motor1_SLEEP_Pin|Motor1_DIR_Pin|Motor1_STEP_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOB, Motor1_CS_Pin|Motor1_SLEEP_Pin|Motor1_DIR_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin : Motor1_FAULT_Pin */
   GPIO_InitStruct.Pin = Motor1_FAULT_Pin;
@@ -57,8 +57,8 @@ void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(Motor1_FAULT_GPIO_Port, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : Motor1_CS_Pin Motor1_SLEEP_Pin Motor1_DIR_Pin Motor1_STEP_Pin */
-  GPIO_InitStruct.Pin = Motor1_CS_Pin|Motor1_SLEEP_Pin|Motor1_DIR_Pin|Motor1_STEP_Pin;
+  /*Configure GPIO pins : Motor1_CS_Pin Motor1_SLEEP_Pin Motor1_DIR_Pin */
+  GPIO_InitStruct.Pin = Motor1_CS_Pin|Motor1_SLEEP_Pin|Motor1_DIR_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;

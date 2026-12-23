@@ -1,8 +1,10 @@
 #ifndef DRV8711_H
 #define DRV8711_H
 
+#include "stm32f401xe.h"
 #include "stm32f4xx_hal.h"
 #include "stm32f4xx_hal_def.h"
+#include "stm32f4xx_hal_tim.h"
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -44,6 +46,11 @@ typedef enum {
     DRV8711_MICROSTEP_256 = 8
 } DRV8711_MicrostepMode;
 
+typedef enum {
+    DRV8711_DIRECTION_FORWARD = 0,
+    DRV8711_DIRECTION_REVERSE = 1
+} DRV8711_Direction;
+
 /* Hardware configuration */
 
 typedef struct {
@@ -52,6 +59,22 @@ typedef struct {
     uint16_t cs_pin;
     GPIO_TypeDef *fault_port;
     uint16_t fault_pin;
+    GPIO_TypeDef *dir_port;
+    uint16_t dir_pin;
+    bool microstep_configured;
+    bool current_configured;
+    uint16_t expected_mode_bits;
+    uint16_t expected_torque_bits;
+    TIM_HandleTypeDef *htim;
+    uint32_t tim_channel;
+    uint32_t timer_clock_hz;
+    bool step_frequency_configured;
+    volatile bool stepping;
+    volatile uint32_t steps_remaining;
+    volatile uint32_t steps_completed;
+    volatile bool finite_move_active;
+    volatile bool move_complete;
+    volatile HAL_StatusTypeDef move_status;
 } DRV8711_Handle;
 
 typedef struct {
@@ -74,4 +97,14 @@ HAL_StatusTypeDef DRV8711_SetCurrentLimit(DRV8711_Handle *driver, uint16_t curre
 HAL_StatusTypeDef DRV8711_ReadFaultStatus(DRV8711_Handle *driver, DRV8711_FaultStatus *faults);
 HAL_StatusTypeDef DRV8711_ClearFaults(DRV8711_Handle *driver);
 
+HAL_StatusTypeDef DRV8711_Enable(DRV8711_Handle *driver);
+HAL_StatusTypeDef DRV8711_Disable(DRV8711_Handle *driver);
+
+HAL_StatusTypeDef DRV8711_SetDirection(DRV8711_Handle *driver, DRV8711_Direction direction);
+HAL_StatusTypeDef DRV8711_SetStepFrequency(DRV8711_Handle *driver, uint32_t frequency_hz);
+HAL_StatusTypeDef DRV8711_StartStepping(DRV8711_Handle *driver);
+HAL_StatusTypeDef DRV8711_StopStepping(DRV8711_Handle *driver);
+HAL_StatusTypeDef DRV8711_MoveSteps(DRV8711_Handle *driver, uint32_t steps);
+
+void DRV8711_StepCallback(DRV8711_Handle *driver);
 #endif

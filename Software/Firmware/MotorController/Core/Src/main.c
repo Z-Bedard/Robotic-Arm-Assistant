@@ -19,12 +19,15 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "spi.h"
+#include "stm32f4xx_hal_tim.h"
+#include "tim.h"
 #include "usart.h"
 #include "gpio.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "drv8711.h"
+#include <stdint.h>
 
 /* USER CODE END Includes */
 
@@ -47,51 +50,124 @@
 
 /* USER CODE BEGIN PV */
 DRV8711_Handle motor1;
-
-uint16_t ctrl_reg = 0;
-uint16_t torque_reg = 0;
-
-HAL_StatusTypeDef init_status;
-HAL_StatusTypeDef ctrl_status;
-HAL_StatusTypeDef torque_status;
-
-uint16_t ctrl_test_readback = 0;
-uint16_t ctrl_restored = 0;
-
-HAL_StatusTypeDef write_status = HAL_ERROR;
-HAL_StatusTypeDef readback_status = HAL_ERROR;
-
-HAL_StatusTypeDef restore_status = HAL_ERROR;
-HAL_StatusTypeDef restore_read_status = HAL_ERROR;
-
-HAL_StatusTypeDef microstep_status = HAL_ERROR;
-HAL_StatusTypeDef microstep_read_status = HAL_ERROR;
-
-uint16_t microstep_ctrl_reg = 0;
-
-HAL_StatusTypeDef current_status = HAL_ERROR;
-HAL_StatusTypeDef current_ctrl_status = HAL_ERROR;
-HAL_StatusTypeDef current_torque_status = HAL_ERROR;
-
-uint16_t current_ctrl_reg = 0;
-uint16_t current_torque_reg = 0;
-
-bool write_test_passed = false;
-
 DRV8711_FaultStatus motor1_faults = {0};
-HAL_StatusTypeDef fault_status = HAL_ERROR;
-HAL_StatusTypeDef fault_clear_status = HAL_ERROR;
+
+HAL_StatusTypeDef motor1_init_status = HAL_ERROR;
+HAL_StatusTypeDef frequency_status = HAL_ERROR;
+HAL_StatusTypeDef move_start_status = HAL_ERROR;
+
+volatile uint32_t test_frequency_hz = 1000U;
+volatile uint32_t test_steps = 100U;
+
+volatile uint32_t loop_counter = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 /* USER CODE BEGIN PFP */
-
+static HAL_StatusTypeDef Motor1_Init(void);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+static HAL_StatusTypeDef Motor1_Init(void)
+{
+    HAL_StatusTypeDef status;
 
+    motor1.hspi = &hspi1;
+
+    motor1.cs_port = Motor1_CS_GPIO_Port;
+    motor1.cs_pin = Motor1_CS_Pin;
+
+    motor1.fault_port = Motor1_FAULT_GPIO_Port;
+    motor1.fault_pin = Motor1_FAULT_Pin;
+
+    motor1.dir_port = Motor1_DIR_GPIO_Port;
+    motor1.dir_pin = Motor1_DIR_Pin;
+
+    motor1.htim = &htim11;
+    motor1.tim_channel = TIM_CHANNEL_1;
+    motor1.timer_clock_hz = 84000000U;
+
+    // Initialize driver.
+    status = DRV8711_Init(&motor1);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    // Wake driver.
+    HAL_GPIO_WritePin(
+        Motor1_SLEEP_GPIO_Port,
+        Motor1_SLEEP_Pin,
+        GPIO_PIN_SET
+    );
+
+    HAL_Delay(10);
+
+    // Ensure outputs are disabled.
+    status = DRV8711_Disable(&motor1);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    // Configure microstepping.
+    status = DRV8711_SetMicrostepping(
+        &motor1,
+        DRV8711_MICROSTEP_32
+    );
+
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    // Configure current limit.
+    status = DRV8711_SetCurrentLimit(&motor1, 1000);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    // Read fault status.
+    status = DRV8711_ReadFaultStatus(
+        &motor1,
+        &motor1_faults
+    );
+
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    // Clear previously latched undervoltage fault only.
+    if (motor1_faults.raw_status == DRV8711_STATUS_UVLO &&
+        !motor1_faults.fault_pin_active)
+    {
+        status = DRV8711_ClearFaults(&motor1);
+        if (status != HAL_OK) {
+            return status;
+        }
+
+        status = DRV8711_ReadFaultStatus(
+            &motor1,
+            &motor1_faults
+        );
+
+        if (status != HAL_OK) {
+            return status;
+        }
+    }
+
+    // Reject any remaining faults.
+    if (motor1_faults.fault_active ||
+        motor1_faults.stall_detected)
+    {
+        return HAL_ERROR;
+    }
+
+    // Set default direction.
+    return DRV8711_SetDirection(
+        &motor1,
+        DRV8711_DIRECTION_FORWARD
+    );
+}
 /* USER CODE END 0 */
 
 /**
@@ -125,64 +201,52 @@ int main(void)
   MX_GPIO_Init();
   MX_SPI1_Init();
   MX_USART2_UART_Init();
+  MX_TIM11_Init();
   /* USER CODE BEGIN 2 */
-  motor1.hspi = &hspi1;
+  motor1_init_status = Motor1_Init();
 
-  motor1.cs_port = Motor1_CS_GPIO_Port;
-  motor1.cs_pin = Motor1_CS_Pin;
+    if (motor1_init_status != HAL_OK)
+    {
+        HAL_GPIO_WritePin(
+            Motor1_SLEEP_GPIO_Port,
+            Motor1_SLEEP_Pin,
+            GPIO_PIN_RESET
+        );
 
-  motor1.fault_port = Motor1_FAULT_GPIO_Port;
-  motor1.fault_pin = Motor1_FAULT_Pin;
+        Error_Handler();
+    }
 
-  init_status = DRV8711_Init(&motor1);
+    frequency_status = DRV8711_SetStepFrequency(
+        &motor1,
+        test_frequency_hz
+    );
 
-  if (init_status == HAL_OK)
-  {
-      HAL_GPIO_WritePin(
-          Motor1_SLEEP_GPIO_Port,
-          Motor1_SLEEP_Pin,
-          GPIO_PIN_SET
-      );
+    if (frequency_status == HAL_OK)
+    {
+        move_start_status = DRV8711_MoveSteps(
+            &motor1,
+            test_steps
+        );
 
-      HAL_Delay(10);
+        // Allow the test movement to complete.
+        HAL_Delay(250);
 
-      ctrl_status = DRV8711_ReadRegister(
-          &motor1,
-          DRV8711_REG_CTRL,
-          &ctrl_reg
-      );
+        // Stop the test if completion was unsuccessful.
+        if (move_start_status != HAL_OK ||
+            !motor1.move_complete ||
+            motor1.move_status != HAL_OK)
+        {
+            DRV8711_StopStepping(&motor1);
 
-      torque_status = DRV8711_ReadRegister(
-          &motor1,
-          DRV8711_REG_TORQUE,
-          &torque_reg
-      );
- 
-      microstep_status = DRV8711_SetMicrostepping(&motor1, DRV8711_MICROSTEP_32);
-      microstep_read_status = DRV8711_ReadRegister(&motor1, DRV8711_REG_CTRL, &microstep_ctrl_reg);
-  
-      current_status = DRV8711_SetCurrentLimit(&motor1, 1000);
-      current_ctrl_status = DRV8711_ReadRegister(&motor1, DRV8711_REG_CTRL, &current_ctrl_reg);
-      current_torque_status = DRV8711_ReadRegister(&motor1, DRV8711_REG_TORQUE, &current_torque_reg);
-      fault_status = DRV8711_ReadFaultStatus(&motor1, &motor1_faults);
-      
-      if (fault_status == HAL_OK &&
-          microstep_status == HAL_OK &&
-          current_status == HAL_OK &&
-          !motor1_faults.fault_pin_active &&
-          (motor1_faults.raw_status == 0U ||
-          motor1_faults.raw_status == DRV8711_STATUS_UVLO))
-      {
-          fault_clear_status = DRV8711_ClearFaults(&motor1);
+            HAL_GPIO_WritePin(
+                Motor1_SLEEP_GPIO_Port,
+                Motor1_SLEEP_Pin,
+                GPIO_PIN_RESET
+            );
 
-          // Verify the final fault state.
-          fault_status = DRV8711_ReadFaultStatus(
-              &motor1,
-              &motor1_faults
-          );
-      }
-  }
- 
+            Error_Handler();
+        }
+    }
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -192,6 +256,8 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    loop_counter++;
+    HAL_Delay(100);
   }
   /* USER CODE END 3 */
 }
@@ -243,7 +309,11 @@ void SystemClock_Config(void)
 }
 
 /* USER CODE BEGIN 4 */
-
+void HAL_TIM_PWM_PulseFinishedCallback(TIM_HandleTypeDef *htim) {
+    if (htim == motor1.htim && htim->Channel == HAL_TIM_ACTIVE_CHANNEL_1) {
+        DRV8711_StepCallback(&motor1);
+    }
+}
 /* USER CODE END 4 */
 
 /**
