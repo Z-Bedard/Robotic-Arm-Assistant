@@ -72,5 +72,6 @@ HAL_StatusTypeDef DRV8711_ReadRegister(DRV8711_Handle *driver, DRV8711_Register 
 HAL_StatusTypeDef DRV8711_SetMicrostepping(DRV8711_Handle *driver, DRV8711_MicrostepMode mode);
 HAL_StatusTypeDef DRV8711_SetCurrentLimit(DRV8711_Handle *driver, uint16_t current_mA);
 HAL_StatusTypeDef DRV8711_ReadFaultStatus(DRV8711_Handle *driver, DRV8711_FaultStatus *faults);
+HAL_StatusTypeDef DRV8711_ClearFaults(DRV8711_Handle *driver);
 
 #endif

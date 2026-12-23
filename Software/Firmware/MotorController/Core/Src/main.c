@@ -165,27 +165,22 @@ int main(void)
       current_ctrl_status = DRV8711_ReadRegister(&motor1, DRV8711_REG_CTRL, &current_ctrl_reg);
       current_torque_status = DRV8711_ReadRegister(&motor1, DRV8711_REG_TORQUE, &current_torque_reg);
       fault_status = DRV8711_ReadFaultStatus(&motor1, &motor1_faults);
-  
-    // if (fault_status == HAL_OK &&
-    //     motor1_faults.raw_status == DRV8711_STATUS_UVLO &&
-    //     !motor1_faults.fault_pin_active &&
-    //     current_ctrl_status == HAL_OK &&
-    //     current_status == HAL_OK &&
-    //     !(current_ctrl_reg & 0x0001U))
-    // {
-    //     fault_clear_status = DRV8711_WriteRegister(
-    //         &motor1,
-    //         DRV8711_REG_STATUS,
-    //         0x0000U
-    //     );
+      
+      if (fault_status == HAL_OK &&
+          microstep_status == HAL_OK &&
+          current_status == HAL_OK &&
+          !motor1_faults.fault_pin_active &&
+          (motor1_faults.raw_status == 0U ||
+          motor1_faults.raw_status == DRV8711_STATUS_UVLO))
+      {
+          fault_clear_status = DRV8711_ClearFaults(&motor1);
 
-    //     HAL_Delay(10);
-
-    //     fault_status = DRV8711_ReadFaultStatus(
-    //         &motor1,
-    //         &motor1_faults
-    //     );
-    // }    
+          // Verify the final fault state.
+          fault_status = DRV8711_ReadFaultStatus(
+              &motor1,
+              &motor1_faults
+          );
+      }
   }
  
   /* USER CODE END 2 */

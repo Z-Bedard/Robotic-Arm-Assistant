@@ -1,4 +1,5 @@
 #include "drv8711.h"
+#include "stm32f4xx_hal.h"
 #include "stm32f4xx_hal_def.h"
 #include "stm32f4xx_hal_gpio.h"
 #include <stddef.h>
@@ -223,6 +224,54 @@ HAL_StatusTypeDef DRV8711_ReadFaultStatus(DRV8711_Handle *driver, DRV8711_FaultS
 
     // Determine stall status
     faults->stall_detected = (faults->stall_flags != 0U);
+
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef DRV8711_ClearFaults(DRV8711_Handle *driver) {
+    uint16_t ctrl;
+    DRV8711_FaultStatus faults;
+    HAL_StatusTypeDef status;
+
+    // Read ctrl reg
+    status = DRV8711_ReadRegister(driver, DRV8711_REG_CTRL, &ctrl);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    // Don't clear faults while outputs are enabled
+    if (ctrl & DRV8711_CTRL_ENBL_MASK) {
+        return HAL_BUSY;
+    }
+
+    // Read fault state
+    status = DRV8711_ReadFaultStatus(driver, &faults);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    // No faults just exit
+    if (!faults.fault_active && !faults.stall_detected) {
+        return HAL_OK;
+    }
+
+    // Clear writeable faults
+    status = DRV8711_WriteRegister(driver, DRV8711_REG_STATUS, 0x0000U);
+    if (status != HAL_OK) {
+        return status;
+    }
+    
+    HAL_Delay(10);
+
+    // Confirm faults cleared
+    status = DRV8711_ReadFaultStatus(driver, &faults);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    if (faults.fault_active || faults.stall_detected) {
+        return HAL_ERROR;
+    }
 
     return HAL_OK;
 }
