@@ -1,5 +1,6 @@
 #include "drv8711.h"
 #include "stm32f401xe.h"
+#include "stm32f4xx.h"
 #include "stm32f4xx_hal.h"
 #include "stm32f4xx_hal_def.h"
 #include "stm32f4xx_hal_gpio.h"
@@ -33,6 +34,24 @@
 #define DRV8711_STEP_MAX_HZ      250000U
 #define DRV8711_STEP_MAX_TICKS   65536U
 #define DRV8711_STEP_MIN_TICKS   4U
+#define DRV8711_PROFILE_MAX_HZ   1000U
+#define DRV8711_PROFILE_MIN_HZ   16U
+
+static uint32_t DRV8711_IntegerSqrt(uint32_t value) {
+    uint32_t low = 0U;
+    uint32_t high = DRV8711_PROFILE_MAX_HZ;
+
+    while (low < high) {
+        uint32_t mid = low + (high - low + 1U) / 2U;
+        if (mid * mid <= value) {
+            low = mid;
+        } else {
+            high = mid - 1U;
+        }
+    }
+
+    return low;
+}
 
 HAL_StatusTypeDef DRV8711_Init(DRV8711_Handle *driver) {
     if (driver == NULL || driver->hspi == NULL || driver->cs_port == NULL) {
@@ -494,6 +513,66 @@ HAL_StatusTypeDef DRV8711_SetStepFrequency(DRV8711_Handle *driver, uint32_t freq
     return HAL_OK;
 }
 
+HAL_StatusTypeDef DRV8711_UpdateStepFrequency(DRV8711_Handle *driver, uint32_t frequency_hz) {
+    if (driver == NULL || driver->htim == NULL || driver->htim->Instance == NULL || frequency_hz == 0U || frequency_hz > DRV8711_PROFILE_MAX_HZ) {
+        return HAL_ERROR;
+    }
+
+    TIM_HandleTypeDef *htim = driver->htim;
+    if (!IS_TIM_CCX_INSTANCE(htim->Instance, driver->tim_channel)) {
+        return HAL_ERROR;
+    }
+
+    // Calculate new period
+    uint32_t period_ticks = (DRV8711_STEP_COUNTER_HZ + frequency_hz - 1U) / frequency_hz;
+    if (period_ticks < DRV8711_STEP_MIN_TICKS || period_ticks > DRV8711_STEP_MAX_TICKS) {
+        return HAL_ERROR;
+    }
+
+    uint32_t arr = period_ticks - 1U;
+    uint32_t ccr = period_ticks / 2U;
+
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+
+    // Verify active configured timer
+    if (!driver->step_frequency_configured || !driver->stepping || !(htim->Instance->CR1 & TIM_CR1_CEN)) {
+        __set_PRIMASK(primask);
+        return HAL_ERROR;
+    }
+
+    // Verify ARR preload enabled
+    if (!(htim->Instance->CR1 & TIM_CR1_ARPE)) {
+        __set_PRIMASK(primask);
+        return HAL_ERROR;
+    }
+
+    uint32_t channel_index = driver->tim_channel >> 2U;
+    uint32_t ccmr = (channel_index < 2U) ? htim->Instance->CCMR1 : htim->Instance->CCMR2;
+    uint32_t preload_mask = TIM_CCMR1_OC1PE << ((channel_index % 2U) * 8U);
+
+    if (!(ccmr & preload_mask)) {
+        __set_PRIMASK(primask);
+        return HAL_ERROR;
+    }
+
+    // Reject if update events are disabled
+    if (htim->Instance->CR1 & TIM_CR1_UDIS) {
+        __set_PRIMASK(primask);
+        return HAL_BUSY;
+    }
+
+    // Prevent partial transfer
+    SET_BIT(htim->Instance->CR1, TIM_CR1_UDIS);
+    __HAL_TIM_SET_AUTORELOAD(htim, arr);
+    __HAL_TIM_SET_COMPARE(htim, driver->tim_channel, ccr);
+
+    // Allow new config to load at overflow
+    CLEAR_BIT(htim->Instance->CR1, TIM_CR1_UDIS);
+    __set_PRIMASK(primask);
+    return HAL_OK;
+}
+
 HAL_StatusTypeDef DRV8711_StartStepping(DRV8711_Handle *driver) {
     if (driver == NULL || driver->htim == NULL || driver->htim->Instance == NULL) {
         return HAL_ERROR;
@@ -647,4 +726,34 @@ void DRV8711_StepCallback(DRV8711_Handle *driver) {
         driver->move_status = HAL_OK;
         driver->move_complete = true;
     }
+}
+
+HAL_StatusTypeDef DRV8711_CalculateProfileFrequency(uint32_t steps_completed, uint32_t total_steps, uint32_t start_hz, uint32_t max_hz, uint32_t acceleration, uint32_t *frequency_hz) {
+    // All based on V^2 = Vo^2 + 2*a*s 
+    if (frequency_hz == NULL || total_steps == 0U || steps_completed >= total_steps || acceleration == 0U || start_hz < DRV8711_PROFILE_MIN_HZ || start_hz > max_hz || max_hz > DRV8711_PROFILE_MAX_HZ) {
+        return HAL_ERROR;
+    }
+
+    uint32_t accel_distance = steps_completed;
+    uint32_t decel_distance = total_steps - 1U - steps_completed;
+
+    // User the smaller to determine speed limits
+    uint32_t ramp_distance = (accel_distance < decel_distance) ? accel_distance : decel_distance;
+
+    // Squared values
+    uint32_t start_squared = start_hz * start_hz;
+    uint32_t max_squared = max_hz * max_hz;
+
+    uint32_t allowed_increase = max_squared - start_squared;
+    uint64_t increase_per_step = 2ULL * acceleration;
+
+    // Clamp to max speed
+    if (ramp_distance > allowed_increase / increase_per_step) {
+        *frequency_hz = max_hz;
+        return HAL_OK;
+    }
+
+    uint32_t frequency_squared = start_squared + (uint32_t)(increase_per_step * ramp_distance);
+    *frequency_hz = DRV8711_IntegerSqrt(frequency_squared);
+    return HAL_OK;
 }

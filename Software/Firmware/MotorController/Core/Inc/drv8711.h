@@ -102,9 +102,11 @@ HAL_StatusTypeDef DRV8711_Disable(DRV8711_Handle *driver);
 
 HAL_StatusTypeDef DRV8711_SetDirection(DRV8711_Handle *driver, DRV8711_Direction direction);
 HAL_StatusTypeDef DRV8711_SetStepFrequency(DRV8711_Handle *driver, uint32_t frequency_hz);
+HAL_StatusTypeDef DRV8711_UpdateStepFrequency(DRV8711_Handle *driver, uint32_t frequency_hz);
 HAL_StatusTypeDef DRV8711_StartStepping(DRV8711_Handle *driver);
 HAL_StatusTypeDef DRV8711_StopStepping(DRV8711_Handle *driver);
 HAL_StatusTypeDef DRV8711_MoveSteps(DRV8711_Handle *driver, uint32_t steps);
+HAL_StatusTypeDef DRV8711_CalculateProfileFrequency(uint32_t steps_completed, uint32_t total_steps, uint32_t start_hz, uint32_t max_hz, uint32_t acceleration, uint32_t *frequency_hz);
 
 void DRV8711_StepCallback(DRV8711_Handle *driver);
 #endif

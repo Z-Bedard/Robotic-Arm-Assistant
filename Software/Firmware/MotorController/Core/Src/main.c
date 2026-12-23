@@ -53,11 +53,12 @@ DRV8711_Handle motor1;
 DRV8711_FaultStatus motor1_faults = {0};
 
 HAL_StatusTypeDef motor1_init_status = HAL_ERROR;
-HAL_StatusTypeDef frequency_status = HAL_ERROR;
-HAL_StatusTypeDef move_start_status = HAL_ERROR;
 
-volatile uint32_t test_frequency_hz = 1000U;
-volatile uint32_t test_steps = 100U;
+uint32_t trapezoidal_profile[201] = {0};
+uint32_t triangular_profile[51] = {0};
+
+HAL_StatusTypeDef trapezoidal_status = HAL_ERROR;
+HAL_StatusTypeDef triangular_status = HAL_ERROR;
 
 volatile uint32_t loop_counter = 0;
 /* USER CODE END PV */
@@ -216,35 +217,41 @@ int main(void)
         Error_Handler();
     }
 
-    frequency_status = DRV8711_SetStepFrequency(
-        &motor1,
-        test_frequency_hz
-    );
-
-    if (frequency_status == HAL_OK)
+    // Long movement.
+    for (uint32_t i = 0U; i < 201U; i++)
     {
-        move_start_status = DRV8711_MoveSteps(
-            &motor1,
-            test_steps
-        );
-
-        // Allow the test movement to complete.
-        HAL_Delay(250);
-
-        // Stop the test if completion was unsuccessful.
-        if (move_start_status != HAL_OK ||
-            !motor1.move_complete ||
-            motor1.move_status != HAL_OK)
-        {
-            DRV8711_StopStepping(&motor1);
-
-            HAL_GPIO_WritePin(
-                Motor1_SLEEP_GPIO_Port,
-                Motor1_SLEEP_Pin,
-                GPIO_PIN_RESET
+        trapezoidal_status =
+            DRV8711_CalculateProfileFrequency(
+                i,
+                201U,
+                100U,
+                500U,
+                2000U,
+                &trapezoidal_profile[i]
             );
 
-            Error_Handler();
+        if (trapezoidal_status != HAL_OK)
+        {
+            break;
+        }
+    }
+
+    // Short movement.
+    for (uint32_t i = 0U; i < 51U; i++)
+    {
+        triangular_status =
+            DRV8711_CalculateProfileFrequency(
+                i,
+                51U,
+                100U,
+                500U,
+                2000U,
+                &triangular_profile[i]
+            );
+
+        if (triangular_status != HAL_OK)
+        {
+            break;
         }
     }
   /* USER CODE END 2 */
