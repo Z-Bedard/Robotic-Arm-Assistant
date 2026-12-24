@@ -1,0 +1,759 @@
+#include "drv8711.h"
+#include "stm32f401xe.h"
+#include "stm32f4xx.h"
+#include "stm32f4xx_hal.h"
+#include "stm32f4xx_hal_def.h"
+#include "stm32f4xx_hal_gpio.h"
+#include "stm32f4xx_hal_tim.h"
+#include <stddef.h>
+#include <stdint.h>
+
+#define DRV8711_READ_BIT   0x8000U
+#define DRV8711_DATA_MASK  0x0FFFU
+#define DRV8711_ADDR_SHIFT 12U
+#define DRV8711_TIMEOUT_MS 10U
+
+// Microstep Macros
+#define DRV8711_CTRL_MODE_MASK  0x0078U
+#define DRV8711_CTRL_MODE_SHIFT 3U
+#define DRV8711_CTRL_ENBL_MASK  0x0001U
+#define DRV8711_CTRL_RSTEP_MASK 0x0004U
+
+// Current Limit Macros
+#define DRV8711_CTRL_ISGAIN_MASK   0x0300U
+#define DRV8711_CTRL_ISGAIN_SHIFT  8U
+#define DRV8711_TORQUE_MASK       0x00FFU
+#define DRV8711_SMPLTH_MASK       0x0700U
+#define DRV8711_RSENSE_MOHM       30U
+#define DRV8711_ISGAIN            20U
+#define DRV8711_ISGAIN_CONFIG     2U
+#define DRV8711_MAX_CURRENT_MA    4000U
+
+// Step Frequency Macors
+#define DRV8711_STEP_COUNTER_HZ  1000000U
+#define DRV8711_STEP_MAX_HZ      250000U
+#define DRV8711_STEP_MAX_TICKS   65536U
+#define DRV8711_STEP_MIN_TICKS   4U
+#define DRV8711_PROFILE_MAX_HZ   1000U
+#define DRV8711_PROFILE_MIN_HZ   16U
+
+static uint32_t DRV8711_IntegerSqrt(uint32_t value) {
+    uint32_t low = 0U;
+    uint32_t high = DRV8711_PROFILE_MAX_HZ;
+
+    while (low < high) {
+        uint32_t mid = low + (high - low + 1U) / 2U;
+        if (mid * mid <= value) {
+            low = mid;
+        } else {
+            high = mid - 1U;
+        }
+    }
+
+    return low;
+}
+
+HAL_StatusTypeDef DRV8711_Init(DRV8711_Handle *driver) {
+    if (driver == NULL || driver->hspi == NULL || driver->cs_port == NULL) {
+        return HAL_ERROR;
+    }
+
+    HAL_GPIO_WritePin(driver->cs_port, driver->cs_pin, GPIO_PIN_RESET);
+    driver->microstep_configured = false;
+    driver->current_configured = false;
+    driver->expected_mode_bits = 0;
+    driver->expected_torque_bits = 0;
+    driver->step_frequency_configured = false;
+    driver->stepping = false;
+    driver->steps_remaining = 0U;
+    driver->steps_completed = 0U;
+    driver->finite_move_active = false;
+    driver->move_complete = false;
+    driver->move_status = HAL_OK;
+    return HAL_OK;
+}
+
+static HAL_StatusTypeDef DRV8711_Transfer(DRV8711_Handle *driver, uint16_t tx_data, uint16_t *rx_data) {
+    uint8_t tx_buffer[2];
+    uint8_t rx_buffer[2];
+
+    tx_buffer[0] = (uint8_t)(tx_data >> 8);
+    tx_buffer[1] = (uint8_t)(tx_data & 0xFFU);
+
+    // Select the driver (active HIGH).
+    HAL_GPIO_WritePin(driver->cs_port, driver->cs_pin, GPIO_PIN_SET);
+
+    HAL_StatusTypeDef status = HAL_SPI_TransmitReceive(driver->hspi, tx_buffer, rx_buffer, 2, DRV8711_TIMEOUT_MS);
+
+    // Deselect the driver.
+    HAL_GPIO_WritePin(driver->cs_port, driver->cs_pin, GPIO_PIN_RESET);
+
+    if (status == HAL_OK && rx_data != NULL) {
+        *rx_data = ((uint16_t)rx_buffer[0] << 8) | rx_buffer[1];
+    }
+
+    return status;
+}
+
+HAL_StatusTypeDef DRV8711_WriteRegister(DRV8711_Handle *driver, DRV8711_Register reg, uint16_t data) {
+    if (driver == NULL || driver->hspi == NULL || driver->cs_port == NULL || (unsigned int)reg > 7U || data > DRV8711_DATA_MASK) {
+        return HAL_ERROR;
+    }
+
+    uint16_t packet = ((uint16_t)reg << DRV8711_ADDR_SHIFT) | data;
+    return DRV8711_Transfer(driver, packet, NULL);
+}
+
+HAL_StatusTypeDef DRV8711_ReadRegister(DRV8711_Handle *driver, DRV8711_Register reg, uint16_t *data) {
+    if (driver == NULL || driver->hspi == NULL || driver->cs_port == NULL || data == NULL || (unsigned int)reg > 7U) {
+        return HAL_ERROR;
+    }
+
+    uint16_t packet = DRV8711_READ_BIT | ((uint16_t)reg << DRV8711_ADDR_SHIFT);
+    uint16_t received;
+
+    HAL_StatusTypeDef status = DRV8711_Transfer(driver, packet, &received);
+
+    if (status == HAL_OK) {
+        *data = received & DRV8711_DATA_MASK;
+    }
+
+    return status;
+}
+
+HAL_StatusTypeDef DRV8711_SetMicrostepping(DRV8711_Handle *driver, DRV8711_MicrostepMode mode) {
+    if (driver == NULL) {
+        return HAL_ERROR;
+    }
+    driver->microstep_configured = false;
+
+    if ((unsigned int)mode > DRV8711_MICROSTEP_256) {
+        return HAL_ERROR;
+    }
+
+    uint16_t ctrl;
+
+    HAL_StatusTypeDef status = DRV8711_ReadRegister(driver, DRV8711_REG_CTRL, &ctrl);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    if (ctrl & DRV8711_CTRL_ENBL_MASK) {
+        return HAL_BUSY;
+    }
+
+    ctrl &= ~DRV8711_CTRL_MODE_MASK; // Clear the existing microstepping bits.
+    ctrl &= ~DRV8711_CTRL_RSTEP_MASK; // Ensure we don't issue a software step.
+    ctrl |= ((uint16_t)mode << DRV8711_CTRL_MODE_SHIFT); // Insert the requested microstepping mode.
+
+    // Write the updated configuration.
+    status = DRV8711_WriteRegister(driver, DRV8711_REG_CTRL, ctrl);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    uint16_t readback;
+    status = DRV8711_ReadRegister(driver, DRV8711_REG_CTRL, &readback);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    if ((readback & ~DRV8711_CTRL_RSTEP_MASK) != ctrl) {
+        return HAL_ERROR;
+    }
+
+    driver->expected_mode_bits = ctrl & DRV8711_CTRL_MODE_MASK;
+    driver->microstep_configured = true;
+
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef DRV8711_SetCurrentLimit(DRV8711_Handle *driver, uint16_t current_mA) {
+    if (driver == NULL) {
+        return HAL_ERROR;
+    }
+    driver->current_configured = false;
+
+    if (current_mA == 0 || current_mA > DRV8711_MAX_CURRENT_MA) {
+        return HAL_ERROR;
+    }
+
+    uint16_t ctrl;
+    uint16_t torque_reg;
+    uint16_t readback;
+
+    HAL_StatusTypeDef status;
+    status = DRV8711_ReadRegister(driver, DRV8711_REG_CTRL, &ctrl);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    if (ctrl & DRV8711_CTRL_ENBL_MASK) {
+        return HAL_BUSY;
+    }
+
+    // Calculate and validate theoretical torque
+    uint32_t torque_value = ((uint32_t)current_mA * 256U * DRV8711_ISGAIN * DRV8711_RSENSE_MOHM) / 2750000U;
+    if (torque_value == 0U || torque_value > DRV8711_TORQUE_MASK) {
+        return HAL_ERROR;
+    }
+
+    status = DRV8711_ReadRegister(driver, DRV8711_REG_TORQUE, &torque_reg);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    ctrl &= ~DRV8711_CTRL_ISGAIN_MASK;
+    ctrl &= ~DRV8711_CTRL_RSTEP_MASK;
+    ctrl |= (DRV8711_ISGAIN_CONFIG << DRV8711_CTRL_ISGAIN_SHIFT);
+
+    torque_reg &= DRV8711_SMPLTH_MASK;
+    torque_reg |= (uint16_t)torque_value;
+
+    // Write updated ctrl
+    status = DRV8711_WriteRegister(driver, DRV8711_REG_CTRL, ctrl);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    // Write updated torque
+    status = DRV8711_WriteRegister(driver, DRV8711_REG_TORQUE, torque_reg);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    // Verify ctrl
+    status = DRV8711_ReadRegister(driver, DRV8711_REG_CTRL, &readback);
+    if (status != HAL_OK) {
+        return status;
+    }
+    if ((readback & ~DRV8711_CTRL_RSTEP_MASK) != ctrl) {
+        return HAL_ERROR;
+    }
+
+    // Verify Torque
+    status = DRV8711_ReadRegister(driver, DRV8711_REG_TORQUE, &readback);
+    if (status != HAL_OK) {
+        return status;
+    }
+    if(readback != torque_reg) {
+        return HAL_ERROR;
+    }
+
+    driver->expected_torque_bits = torque_reg & DRV8711_TORQUE_MASK;
+    driver->current_configured = true;
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef DRV8711_ReadFaultStatus(DRV8711_Handle *driver, DRV8711_FaultStatus *faults) {
+    if (faults == NULL) {
+        return HAL_ERROR;
+    }
+
+    // Assume fault until read says otherwise
+    *faults = (DRV8711_FaultStatus){0};
+    faults->fault_active = true;
+
+    if (driver == NULL || driver->fault_port == NULL || driver->fault_pin == 0U) {
+        return HAL_ERROR;
+    }
+
+    // Check fault pin
+    faults->fault_pin_active = HAL_GPIO_ReadPin(driver->fault_port, driver->fault_pin) == GPIO_PIN_RESET;
+
+    // Read status register
+    HAL_StatusTypeDef status = DRV8711_ReadRegister(driver, DRV8711_REG_STATUS, &faults->raw_status);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    // Extract hardware fault and stall detection bits
+    faults->fault_flags = faults->raw_status & DRV8711_STATUS_FAULT_MASK;
+    faults->stall_flags = faults->raw_status & DRV8711_STATUS_STALL_MASK;
+
+    // Determine hardware fault status
+    faults->fault_active = faults->fault_pin_active || (faults->fault_flags != 0U);
+
+    // Determine stall status
+    faults->stall_detected = (faults->stall_flags != 0U);
+
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef DRV8711_ClearFaults(DRV8711_Handle *driver) {
+    uint16_t ctrl;
+    DRV8711_FaultStatus faults;
+    HAL_StatusTypeDef status;
+
+    // Read ctrl reg
+    status = DRV8711_ReadRegister(driver, DRV8711_REG_CTRL, &ctrl);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    // Don't clear faults while outputs are enabled
+    if (ctrl & DRV8711_CTRL_ENBL_MASK) {
+        return HAL_BUSY;
+    }
+
+    // Read fault state
+    status = DRV8711_ReadFaultStatus(driver, &faults);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    // No faults just exit
+    if (!faults.fault_active && !faults.stall_detected) {
+        return HAL_OK;
+    }
+
+    // Clear writeable faults
+    status = DRV8711_WriteRegister(driver, DRV8711_REG_STATUS, 0x0000U);
+    if (status != HAL_OK) {
+        return status;
+    }
+    
+    HAL_Delay(10);
+
+    // Confirm faults cleared
+    status = DRV8711_ReadFaultStatus(driver, &faults);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    if (faults.fault_active || faults.stall_detected) {
+        return HAL_ERROR;
+    }
+
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef DRV8711_Enable(DRV8711_Handle *driver) {
+    if (driver == NULL) {
+        return HAL_ERROR;
+    }
+
+    if (!driver->microstep_configured || !driver->current_configured) {
+        return HAL_ERROR;
+    }
+
+    uint16_t ctrl;
+    uint16_t torque_reg;
+    uint16_t readback;
+
+    DRV8711_FaultStatus faults;
+    HAL_StatusTypeDef status; 
+
+    status = DRV8711_ReadRegister(driver, DRV8711_REG_CTRL, &ctrl);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    // Verify microstep config
+    if ((ctrl & DRV8711_CTRL_MODE_MASK) != driver->expected_mode_bits) {
+        return HAL_ERROR;
+    }
+
+    // Verify current sense gain
+    if ((ctrl & DRV8711_CTRL_ISGAIN_MASK) != (DRV8711_ISGAIN_CONFIG << DRV8711_CTRL_ISGAIN_SHIFT)) {
+        return HAL_ERROR;
+    }
+
+    // Read torque
+    status = DRV8711_ReadRegister(driver, DRV8711_REG_TORQUE, &torque_reg);
+    if (status != HAL_OK) {
+        return status; 
+    }
+
+    // Verify current limit config
+    if ((torque_reg & DRV8711_TORQUE_MASK) != driver->expected_torque_bits) {
+        return HAL_ERROR;
+    }
+
+    // Ensure no faults or stalls
+    status = DRV8711_ReadFaultStatus(driver,& faults);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    if (faults.fault_active || faults.stall_detected) {
+        return HAL_ERROR;
+    }
+
+    // Enable motor outputs
+    ctrl |= DRV8711_CTRL_ENBL_MASK;
+    ctrl &= ~DRV8711_CTRL_RSTEP_MASK;
+
+    status = DRV8711_WriteRegister(driver, DRV8711_REG_CTRL, ctrl);
+    if (status != HAL_OK) {
+        DRV8711_Disable(driver);
+        return status;
+    }
+    
+    // Verify ctrl reg
+    status = DRV8711_ReadRegister(driver, DRV8711_REG_CTRL, &readback);
+    if (status != HAL_OK) {
+        DRV8711_Disable(driver);
+        return status;
+    }
+    if ((readback & ~DRV8711_CTRL_RSTEP_MASK) != ctrl) {
+        DRV8711_Disable(driver);
+        return HAL_ERROR;
+    }
+
+    status = DRV8711_ReadFaultStatus(driver, &faults);
+    if (status != HAL_OK || faults.fault_active || faults.stall_detected) {
+        DRV8711_Disable(driver);
+        return HAL_ERROR;
+    }
+
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef DRV8711_Disable(DRV8711_Handle *driver) {
+    uint16_t ctrl;
+    uint16_t readback;
+
+    HAL_StatusTypeDef status;
+
+    status = DRV8711_ReadRegister(driver, DRV8711_REG_CTRL, &ctrl);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    ctrl &= ~DRV8711_CTRL_ENBL_MASK;
+    ctrl &= ~DRV8711_CTRL_RSTEP_MASK;
+
+    status = DRV8711_WriteRegister(driver, DRV8711_REG_CTRL, ctrl);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    status = DRV8711_ReadRegister(driver, DRV8711_REG_CTRL, &readback);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    if (readback & DRV8711_CTRL_ENBL_MASK) {
+        return HAL_ERROR;
+    }
+
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef DRV8711_SetDirection(DRV8711_Handle *driver, DRV8711_Direction direction) {
+    if (driver == NULL || driver->dir_port == NULL || driver->dir_pin == 0U) {
+        return HAL_ERROR;
+    }
+
+    GPIO_PinState pin_state;
+
+    switch (direction) {
+        case DRV8711_DIRECTION_FORWARD:
+            pin_state = GPIO_PIN_SET;
+            break;
+
+        case DRV8711_DIRECTION_REVERSE:
+            pin_state = GPIO_PIN_RESET;
+            break;
+
+        default: 
+            return HAL_ERROR;
+    }
+
+    HAL_GPIO_WritePin(driver->dir_port, driver->dir_pin, pin_state);
+    if (HAL_GPIO_ReadPin(driver->dir_port, driver->dir_pin) != pin_state) {
+        return HAL_ERROR;
+    }
+
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef DRV8711_SetStepFrequency(DRV8711_Handle *driver, uint32_t frequency_hz) {
+    if (driver == NULL || driver->htim == NULL || driver->htim->Instance == NULL || frequency_hz == 0U || frequency_hz > DRV8711_STEP_MAX_HZ) {
+        return HAL_ERROR;
+    }
+
+    // Verify timer channerl
+    TIM_HandleTypeDef *htim = driver->htim;
+    if (!IS_TIM_CCX_INSTANCE(htim->Instance, driver->tim_channel)) {
+        return HAL_ERROR;
+    }
+
+    // Don't modify while stepping
+    if (driver->stepping || htim->Instance->CR1 & TIM_CR1_CEN) {
+        return HAL_BUSY;
+    }
+
+    // Verify timer runs at 1Mhz
+    uint32_t prescaler = htim->Instance->PSC + 1U;
+    if ((driver->timer_clock_hz / prescaler) != DRV8711_STEP_COUNTER_HZ || (driver->timer_clock_hz % prescaler) != 0U) {
+        return HAL_ERROR;
+    }
+
+    uint32_t period_ticks = (DRV8711_STEP_COUNTER_HZ + frequency_hz - 1U) / frequency_hz;
+    if (period_ticks < DRV8711_STEP_MIN_TICKS || period_ticks > DRV8711_STEP_MAX_TICKS) {
+        return HAL_ERROR;
+    }
+
+    uint32_t arr = period_ticks - 1U;
+    uint32_t ccr = period_ticks / 2U;
+
+    // Update PWM
+    __HAL_TIM_SET_AUTORELOAD(htim, arr);
+    __HAL_TIM_SET_COMPARE(htim, driver->tim_channel, ccr);
+
+    htim->Instance->EGR = TIM_EGR_UG;
+
+    // Reset counter and flags
+    __HAL_TIM_SET_COUNTER(htim, 0U);
+    __HAL_TIM_CLEAR_FLAG(htim, TIM_FLAG_UPDATE);
+
+    driver->step_frequency_configured = true;
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef DRV8711_UpdateStepFrequency(DRV8711_Handle *driver, uint32_t frequency_hz) {
+    if (driver == NULL || driver->htim == NULL || driver->htim->Instance == NULL || frequency_hz == 0U || frequency_hz > DRV8711_PROFILE_MAX_HZ) {
+        return HAL_ERROR;
+    }
+
+    TIM_HandleTypeDef *htim = driver->htim;
+    if (!IS_TIM_CCX_INSTANCE(htim->Instance, driver->tim_channel)) {
+        return HAL_ERROR;
+    }
+
+    // Calculate new period
+    uint32_t period_ticks = (DRV8711_STEP_COUNTER_HZ + frequency_hz - 1U) / frequency_hz;
+    if (period_ticks < DRV8711_STEP_MIN_TICKS || period_ticks > DRV8711_STEP_MAX_TICKS) {
+        return HAL_ERROR;
+    }
+
+    uint32_t arr = period_ticks - 1U;
+    uint32_t ccr = period_ticks / 2U;
+
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+
+    // Verify active configured timer
+    if (!driver->step_frequency_configured || !driver->stepping || !(htim->Instance->CR1 & TIM_CR1_CEN)) {
+        __set_PRIMASK(primask);
+        return HAL_ERROR;
+    }
+
+    // Verify ARR preload enabled
+    if (!(htim->Instance->CR1 & TIM_CR1_ARPE)) {
+        __set_PRIMASK(primask);
+        return HAL_ERROR;
+    }
+
+    uint32_t channel_index = driver->tim_channel >> 2U;
+    uint32_t ccmr = (channel_index < 2U) ? htim->Instance->CCMR1 : htim->Instance->CCMR2;
+    uint32_t preload_mask = TIM_CCMR1_OC1PE << ((channel_index % 2U) * 8U);
+
+    if (!(ccmr & preload_mask)) {
+        __set_PRIMASK(primask);
+        return HAL_ERROR;
+    }
+
+    // Reject if update events are disabled
+    if (htim->Instance->CR1 & TIM_CR1_UDIS) {
+        __set_PRIMASK(primask);
+        return HAL_BUSY;
+    }
+
+    // Prevent partial transfer
+    SET_BIT(htim->Instance->CR1, TIM_CR1_UDIS);
+    __HAL_TIM_SET_AUTORELOAD(htim, arr);
+    __HAL_TIM_SET_COMPARE(htim, driver->tim_channel, ccr);
+
+    // Allow new config to load at overflow
+    CLEAR_BIT(htim->Instance->CR1, TIM_CR1_UDIS);
+    __set_PRIMASK(primask);
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef DRV8711_StartStepping(DRV8711_Handle *driver) {
+    if (driver == NULL || driver->htim == NULL || driver->htim->Instance == NULL) {
+        return HAL_ERROR;
+    }
+
+    TIM_HandleTypeDef *htim = driver->htim;
+
+    // Verify timer channel
+    if (!IS_TIM_CCX_INSTANCE(htim->Instance, driver->tim_channel)){
+        return HAL_ERROR;
+    }
+
+    // Reject if stepping
+    if (driver->stepping || (htim->Instance->CR1 & TIM_CR1_CEN)) {
+        return HAL_BUSY;
+    }
+
+    // Require frequency configured
+    if (!driver->step_frequency_configured) {
+        return HAL_ERROR;
+    }
+
+    // Reset timer counter
+    __HAL_TIM_SET_COUNTER(htim, 0U);
+    __HAL_TIM_CLEAR_FLAG(htim, TIM_FLAG_UPDATE);
+
+    // Start STEP pulse
+    HAL_StatusTypeDef status = HAL_TIM_PWM_Start(htim, driver->tim_channel);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    driver->stepping = true;
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef DRV8711_StopStepping(DRV8711_Handle *driver) {
+    if (driver == NULL || driver->htim == NULL || driver->htim->Instance == NULL) {
+        return HAL_ERROR;
+    }
+
+    TIM_HandleTypeDef *htim = driver->htim;
+
+    if (!IS_TIM_CCX_INSTANCE(htim->Instance, driver->tim_channel)) {
+        return HAL_ERROR;
+    }
+
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+
+    bool was_finite = driver->finite_move_active;
+
+    // Stop PWM and disable its compare interrupt.
+    HAL_StatusTypeDef status = HAL_TIM_PWM_Stop_IT(htim, driver->tim_channel);
+
+    if (status == HAL_OK && !(htim->Instance->CR1 & TIM_CR1_CEN)) {
+        driver->stepping = false;
+        __HAL_TIM_SET_COUNTER(htim, 0U);
+        uint32_t cc_flag = TIM_FLAG_CC1 << (driver->tim_channel >> 2U);
+        __HAL_TIM_CLEAR_FLAG(htim, cc_flag | TIM_FLAG_UPDATE);
+    } else {
+        status = HAL_ERROR;
+    }
+
+    // A manually interrupted movement is not complete.
+    if (was_finite) {
+        driver->finite_move_active = false;
+        driver->move_complete = false;
+        driver->move_status = HAL_ERROR;
+    }
+
+    __set_PRIMASK(primask);
+    return status;
+}
+
+HAL_StatusTypeDef DRV8711_MoveSteps(DRV8711_Handle *driver, uint32_t steps) {
+    if (driver == NULL || driver->htim == NULL || driver->htim->Instance == NULL || steps == 0U) {
+        return HAL_ERROR;
+    }
+
+    TIM_HandleTypeDef *htim = driver->htim;
+    if (!IS_TIM_CCX_INSTANCE(htim->Instance, driver->tim_channel) || !driver->step_frequency_configured) {
+        return HAL_ERROR;
+    }
+
+    // Reject overlapping movements
+    if (driver->stepping || driver->finite_move_active || (htim->Instance->CR1 & TIM_CR1_CEN)) {
+        return HAL_BUSY;
+    }
+
+    uint32_t period_ticks = __HAL_TIM_GET_AUTORELOAD(htim) + 1U;
+    if (period_ticks < 1000U) {
+        return HAL_ERROR;
+    }
+
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+
+    driver->steps_remaining = steps;
+    driver->steps_completed = 0U;
+    driver->finite_move_active = true;
+    driver->move_complete = false;
+    driver->move_status = HAL_BUSY;
+    driver->stepping = true;
+
+    __HAL_TIM_SET_COUNTER(htim, 0U);
+
+    uint32_t cc_flag = TIM_FLAG_CC1 << (driver->tim_channel >> 2U);
+    __HAL_TIM_CLEAR_FLAG(htim, cc_flag | TIM_FLAG_UPDATE);
+
+    HAL_StatusTypeDef status = HAL_TIM_PWM_Start_IT(htim, driver->tim_channel);
+    if (status != HAL_OK) {
+        driver->finite_move_active = false;
+        driver->stepping = false;
+        driver->move_status = status;
+    }
+
+    __set_PRIMASK(primask);
+    return status;
+}
+
+void DRV8711_StepCallback(DRV8711_Handle *driver) {
+    if (driver == NULL || driver->htim == NULL || driver->htim->Instance == NULL) {
+        return;
+    }
+
+    // Ignore interrupts other than active finite movements
+    if (!driver->finite_move_active || !driver->stepping || driver->steps_remaining == 0U) {
+        return;
+    }
+
+    // Record pulses
+    driver->steps_remaining--;
+    driver->steps_completed++;
+
+    // Check if movement finihsed
+    if (driver->steps_remaining == 0U) {
+        HAL_StatusTypeDef status = HAL_TIM_PWM_Stop_IT(driver->htim, driver->tim_channel);
+        driver->finite_move_active = false;
+
+        // Verify pulse gen stopped
+        if (status != HAL_OK || (driver->htim->Instance->CR1 & TIM_CR1_CEN)) {
+            driver->move_status = HAL_ERROR;
+            driver->move_complete = false;
+            return;
+        }
+
+        // Reset counter
+        __HAL_TIM_SET_COUNTER(driver->htim, 0U);
+        driver->stepping = false;
+        driver->move_status = HAL_OK;
+        driver->move_complete = true;
+    }
+}
+
+HAL_StatusTypeDef DRV8711_CalculateProfileFrequency(uint32_t steps_completed, uint32_t total_steps, uint32_t start_hz, uint32_t max_hz, uint32_t acceleration, uint32_t *frequency_hz) {
+    // All based on V^2 = Vo^2 + 2*a*s 
+    if (frequency_hz == NULL || total_steps == 0U || steps_completed >= total_steps || acceleration == 0U || start_hz < DRV8711_PROFILE_MIN_HZ || start_hz > max_hz || max_hz > DRV8711_PROFILE_MAX_HZ) {
+        return HAL_ERROR;
+    }
+
+    uint32_t accel_distance = steps_completed;
+    uint32_t decel_distance = total_steps - 1U - steps_completed;
+
+    // User the smaller to determine speed limits
+    uint32_t ramp_distance = (accel_distance < decel_distance) ? accel_distance : decel_distance;
+
+    // Squared values
+    uint32_t start_squared = start_hz * start_hz;
+    uint32_t max_squared = max_hz * max_hz;
+
+    uint32_t allowed_increase = max_squared - start_squared;
+    uint64_t increase_per_step = 2ULL * acceleration;
+
+    // Clamp to max speed
+    if (ramp_distance > allowed_increase / increase_per_step) {
+        *frequency_hz = max_hz;
+        return HAL_OK;
+    }
+
+    uint32_t frequency_squared = start_squared + (uint32_t)(increase_per_step * ramp_distance);
+    *frequency_hz = DRV8711_IntegerSqrt(frequency_squared);
+    return HAL_OK;
+}
