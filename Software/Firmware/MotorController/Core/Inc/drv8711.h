@@ -75,6 +75,19 @@ typedef struct {
     volatile bool finite_move_active;
     volatile bool move_complete;
     volatile HAL_StatusTypeDef move_status;
+    volatile bool profile_active;
+    uint32_t profile_total_steps;
+    uint32_t profile_start_hz;
+    uint32_t profile_max_hz;
+    uint32_t profile_acceleration;
+    volatile uint32_t profile_current_hz;
+    volatile uint32_t profile_peak_hz;
+    GPIO_TypeDef *sleep_port;
+    uint16_t sleep_pin;
+    volatile bool fault_latched;
+    volatile bool fault_pending;
+    volatile uint32_t fault_generation;
+    volatile HAL_StatusTypeDef fault_stop_status;
 } DRV8711_Handle;
 
 typedef struct {
@@ -107,6 +120,10 @@ HAL_StatusTypeDef DRV8711_StartStepping(DRV8711_Handle *driver);
 HAL_StatusTypeDef DRV8711_StopStepping(DRV8711_Handle *driver);
 HAL_StatusTypeDef DRV8711_MoveSteps(DRV8711_Handle *driver, uint32_t steps);
 HAL_StatusTypeDef DRV8711_CalculateProfileFrequency(uint32_t steps_completed, uint32_t total_steps, uint32_t start_hz, uint32_t max_hz, uint32_t acceleration, uint32_t *frequency_hz);
+HAL_StatusTypeDef DRV8711_MoveProfile(DRV8711_Handle *driver, uint32_t total_steps, uint32_t start_hz, uint32_t max_hz, uint32_t acceleration);
 
 void DRV8711_StepCallback(DRV8711_Handle *driver);
+void DRV8711_HandleFault(DRV8711_Handle *driver);
+HAL_StatusTypeDef DRV8711_ServiceFault(DRV8711_Handle *driver, DRV8711_FaultStatus *faults);
+HAL_StatusTypeDef DRV8711_RecoverFault(DRV8711_Handle *driver, DRV8711_MicrostepMode mode, uint16_t current_mA);
 #endif

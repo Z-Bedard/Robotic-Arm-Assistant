@@ -59,6 +59,7 @@ void Error_Handler(void);
 /* Private defines -----------------------------------------------------------*/
 #define Motor1_FAULT_Pin GPIO_PIN_10
 #define Motor1_FAULT_GPIO_Port GPIOB
+#define Motor1_FAULT_EXTI_IRQn EXTI15_10_IRQn
 #define Motor1_CS_Pin GPIO_PIN_6
 #define Motor1_CS_GPIO_Port GPIOB
 #define Motor1_SLEEP_Pin GPIO_PIN_7
