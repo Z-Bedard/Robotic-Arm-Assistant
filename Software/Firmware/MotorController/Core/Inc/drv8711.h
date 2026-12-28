@@ -51,6 +51,13 @@ typedef enum {
     DRV8711_DIRECTION_REVERSE = 1
 } DRV8711_Direction;
 
+typedef enum {
+    DRV8711_STALL_UNAVAILABLE = 0,
+    DRV8711_STALL_MONITORING,
+    DRV8711_STALL_ARMED,
+    DRV8711_STALL_CONFIRMED
+} DRV8711_StallState;
+
 /* Hardware configuration */
 
 typedef struct {
@@ -88,6 +95,13 @@ typedef struct {
     volatile bool fault_pending;
     volatile uint32_t fault_generation;
     volatile HAL_StatusTypeDef fault_stop_status;
+    DRV8711_StallState stall_state;
+    bool stall_latched;
+    volatile bool position_uncertain;
+    uint16_t stall_history;
+    uint32_t stall_monitor_start_step;
+    bool stall_configured;
+    uint16_t stall_config_value;
 } DRV8711_Handle;
 
 typedef struct {
@@ -98,6 +112,12 @@ typedef struct {
     bool fault_active;
     bool stall_detected;
 } DRV8711_FaultStatus;
+
+typedef struct {
+    DRV8711_MicrostepMode mode;
+    uint32_t min_frequency_hz;
+    uint32_t max_frequency_hz;
+} DRV8711_StallQualification;
 
 /* Public function declarations */
 
@@ -126,4 +146,8 @@ void DRV8711_StepCallback(DRV8711_Handle *driver);
 void DRV8711_HandleFault(DRV8711_Handle *driver);
 HAL_StatusTypeDef DRV8711_ServiceFault(DRV8711_Handle *driver, DRV8711_FaultStatus *faults);
 HAL_StatusTypeDef DRV8711_RecoverFault(DRV8711_Handle *driver, DRV8711_MicrostepMode mode, uint16_t current_mA);
+HAL_StatusTypeDef DRV8711_HandleStall(DRV8711_Handle *driver, const DRV8711_FaultStatus *faults, const DRV8711_StallQualification *qualification);
+HAL_StatusTypeDef DRV8711_ClearStall(DRV8711_Handle *driver);
+HAL_StatusTypeDef DRV8711_RecoverStall(DRV8711_Handle *driver, DRV8711_MicrostepMode mode, uint16_t current_mA);
+HAL_StatusTypeDef DRV8711_ConfigureStallDetection(DRV8711_Handle *driver, uint8_t threshold, uint8_t sample_count_config, uint8_t voltage_divider_config);
 #endif

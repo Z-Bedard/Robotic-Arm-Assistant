@@ -85,6 +85,13 @@ HAL_StatusTypeDef DRV8711_Init(DRV8711_Handle *driver) {
     driver->fault_pending = false;
     driver->fault_generation = 0U;
     driver->fault_stop_status = HAL_OK;
+    driver->stall_stat = DRV8711_STALL_UNAVAILABLE;
+    driver->stall_latched = false;
+    driver->position_uncertain = true;
+    driver->stall_history = 0U;
+    driver->stall_monitor_start_stop = 0U;
+    driver->stall_configured = false;
+    driver->stall_config_value = 0U;
     return HAL_OK;
 }
 
