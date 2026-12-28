@@ -126,4 +126,6 @@ void DRV8711_StepCallback(DRV8711_Handle *driver);
 void DRV8711_HandleFault(DRV8711_Handle *driver);
 HAL_StatusTypeDef DRV8711_ServiceFault(DRV8711_Handle *driver, DRV8711_FaultStatus *faults);
 HAL_StatusTypeDef DRV8711_RecoverFault(DRV8711_Handle *driver, DRV8711_MicrostepMode mode, uint16_t current_mA);
+HAL_StatusTypeDef DRV8711_ClearStall(DRV8711_Handle *driver);
+
 #endif

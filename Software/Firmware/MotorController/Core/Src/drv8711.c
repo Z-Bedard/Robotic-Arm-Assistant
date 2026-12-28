@@ -295,51 +295,66 @@ HAL_StatusTypeDef DRV8711_ReadFaultStatus(DRV8711_Handle *driver, DRV8711_FaultS
     return HAL_OK;
 }
 
-HAL_StatusTypeDef DRV8711_ClearFaults(DRV8711_Handle *driver) {   
+HAL_StatusTypeDef DRV8711_ClearFaults(DRV8711_Handle *driver) {
+    if (driver == NULL || driver->sleep_port == NULL || driver->sleep_pin == 0U) {
+        return HAL_ERROR;
+    }
+
     uint16_t ctrl;
+    uint16_t clear_mask;
+
     DRV8711_FaultStatus faults;
     HAL_StatusTypeDef status;
 
-    // Read ctrl reg
+    // Require the motor to be stationary.
+    if (driver->stepping || driver->finite_move_active || driver->profile_active) {
+        return HAL_BUSY;
+    }
+
+    // Require the driver to be awake.
+    if (HAL_GPIO_ReadPin(driver->sleep_port, driver->sleep_pin) == GPIO_PIN_RESET) {
+        return HAL_BUSY;
+    }
+
+    // Verify outputs are disabled.
     status = DRV8711_ReadRegister(driver, DRV8711_REG_CTRL, &ctrl);
     if (status != HAL_OK) {
         return status;
     }
 
-    // Don't clear faults while outputs are enabled
     if (ctrl & DRV8711_CTRL_ENBL_MASK) {
         return HAL_BUSY;
     }
 
-    // Read fault state
+    // Read current fault state.
     status = DRV8711_ReadFaultStatus(driver, &faults);
     if (status != HAL_OK) {
         return status;
     }
 
-    // No faults just exit
-    if (!faults.fault_active && !faults.stall_detected) {
-        return HAL_OK;
+    // No electrical fault bits to clear.
+    if (faults.fault_flags == 0U) {
+        return faults.fault_active ? HAL_ERROR : HAL_OK;
     }
 
-    // Clear writeable faults
-    status = DRV8711_WriteRegister(driver, DRV8711_REG_STATUS, 0x0000U);
+    // Clear observed electrical faults.
+    // Preserve unobserved fault bits and STDLAT.
+    clear_mask = (uint16_t)((DRV8711_STATUS_FAULT_MASK & ~faults.fault_flags) | DRV8711_STATUS_STDLAT);
+    status = DRV8711_WriteRegister(driver, DRV8711_REG_STATUS, clear_mask);
     if (status != HAL_OK) {
         return status;
     }
-    
+
     HAL_Delay(10);
 
-    // Confirm faults cleared
+    // Verify electrical fault state.
     status = DRV8711_ReadFaultStatus(driver, &faults);
     if (status != HAL_OK) {
         return status;
     }
-
-    if (faults.fault_active || faults.stall_detected) {
+    if (faults.fault_active) {
         return HAL_ERROR;
     }
-
     return HAL_OK;
 }
 
@@ -1089,4 +1104,53 @@ HAL_StatusTypeDef DRV8711_RecoverFault(DRV8711_Handle *driver, DRV8711_Microstep
         driver->step_frequency_configured = false;
 
         return status;
+}
+
+HAL_StatusTypeDef DRV8711_ClearStall(DRV8711_Handle *driver) {
+    if (driver == NULL) {
+        return HAL_ERROR;
+    }
+
+    uint16_t ctrl;
+    DRV8711_FaultStatus faults;
+    HAL_StatusTypeDef status;
+
+    if (driver->stepping || driver->finite_move_active || driver->profile_active) {
+        return HAL_BUSY;
+    }
+
+    status = DRV8711_ReadRegister(driver, DRV8711_REG_CTRL, &ctrl);
+    if (status != HAL_OK) {
+        return status;
+    }
+    if (ctrl & DRV8711_CTRL_ENBL_MASK) {
+        return HAL_BUSY;
+    }
+
+    status = DRV8711_ReadFaultStatus(driver, &faults);
+    if (status != HAL_OK) {
+        return status;
+    }
+    if (faults.fault_active) {
+        return HAL_ERROR;
+    }
+
+    if (!(faults.raw_status & DRV8711_STATUS_STDLAT)) {
+        return HAL_OK;
+    }
+    
+    status = DRV8711_WriteRegister(driver, DRV8711_REG_STATUS, DRV8711_STATUS_FAULT_MASK);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    status = DRV8711_ReadFaultStatus(driver, &faults);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    if ((faults.raw_status & DRV8711_STATUS_STDLAT) || faults.fault_active) {
+        return HAL_ERROR;
+    }
+    return HAL_OK;
 }
