@@ -37,6 +37,14 @@
 #define DRV8711_PROFILE_MAX_HZ   1000U
 #define DRV8711_PROFILE_MIN_HZ   16U
 
+// Stall Detection Macros
+#define DRV8711_CTRL_EXSTALL_MASK  0x0080U
+#define DRV8711_STALL_SDTHR_MASK   0x00FFU
+#define DRV8711_STALL_SDCNT_MASK   0x0300U
+#define DRV8711_STALL_SDCNT_SHIFT  8U
+#define DRV8711_STALL_VDIV_MASK    0x0C00U
+#define DRV8711_STALL_VDIV_SHIFT   10U
+
 static uint32_t DRV8711_IntegerSqrt(uint32_t value) {
     uint32_t low = 0U;
     uint32_t high = DRV8711_PROFILE_MAX_HZ;
@@ -54,7 +62,7 @@ static uint32_t DRV8711_IntegerSqrt(uint32_t value) {
 }
 
 static bool DRV8711_MotionBlocked(const DRV8711_Handle *driver) {
-    return driver == NULL || driver->fault_port == NULL || driver->fault_latched || HAL_GPIO_ReadPin(driver->fault_port, driver->fault_pin) == GPIO_PIN_RESET;
+    return driver == NULL || driver->fault_port == NULL || driver->fault_latched || driver->stall_latched || HAL_GPIO_ReadPin(driver->fault_port, driver->fault_pin) == GPIO_PIN_RESET;
 }
 
 HAL_StatusTypeDef DRV8711_Init(DRV8711_Handle *driver) {
@@ -85,13 +93,14 @@ HAL_StatusTypeDef DRV8711_Init(DRV8711_Handle *driver) {
     driver->fault_pending = false;
     driver->fault_generation = 0U;
     driver->fault_stop_status = HAL_OK;
-    driver->stall_stat = DRV8711_STALL_UNAVAILABLE;
+    driver->stall_state = DRV8711_STALL_UNAVAILABLE;
     driver->stall_latched = false;
     driver->position_uncertain = true;
     driver->stall_history = 0U;
-    driver->stall_monitor_start_stop = 0U;
+    driver->stall_monitor_start_step = 0U;
     driver->stall_configured = false;
     driver->stall_config_value = 0U;
+    driver->stall_config_saved = false;
     return HAL_OK;
 }
 
@@ -759,6 +768,8 @@ HAL_StatusTypeDef DRV8711_MoveSteps(DRV8711_Handle *driver, uint32_t steps) {
 
     driver->steps_remaining = steps;
     driver->steps_completed = 0U;
+    driver->stall_state = DRV8711_STALL_UNAVAILABLE;
+    driver->stall_monitor_start_step = 0U;
     driver->finite_move_active = true;
     driver->move_complete = false;
     driver->move_status = HAL_BUSY;
@@ -963,6 +974,11 @@ void DRV8711_HandleFault(DRV8711_Handle *driver) {
     driver->fault_latched = true;
     driver->fault_pending = true;
     driver->fault_generation++;
+    driver->position_uncertain = true;
+    driver->stall_configured = false;
+    if (!driver->stall_latched) {
+        driver->stall_state = DRV8711_STALL_UNAVAILABLE;
+    }
 
     // Disable hardware power stage
     HAL_GPIO_WritePin(driver->sleep_port, driver->sleep_pin, GPIO_PIN_RESET);
@@ -1022,13 +1038,13 @@ HAL_StatusTypeDef DRV8711_ServiceFault(DRV8711_Handle *driver, DRV8711_FaultStat
     return HAL_OK;
 }
 
-HAL_StatusTypeDef DRV8711_RecoverFault(DRV8711_Handle *driver, DRV8711_MicrostepMode mode, uint16_t current_mA) {
-    if (driver == NULL || driver->sleep_port == NULL || driver->fault_port == NULL) {
+static HAL_StatusTypeDef DRV8711_RecoverInternal(DRV8711_Handle *driver, DRV8711_MicrostepMode mode, uint16_t current_mA, bool recovering_stall) {
+    if (driver == NULL || driver->sleep_port == NULL || driver->fault_port == NULL || driver->stall_latched != recovering_stall) {
         return HAL_ERROR;
     }
 
     if (!driver->fault_latched) {
-        return HAL_OK;
+        return recovering_stall ? HAL_ERROR : HAL_OK;
     }
 
     if (driver->fault_pending || driver->stepping) {
@@ -1076,6 +1092,24 @@ HAL_StatusTypeDef DRV8711_RecoverFault(DRV8711_Handle *driver, DRV8711_Microstep
         goto recovery_failed;
     }
 
+    if (driver->stall_config_saved) {
+        uint16_t config = driver->stall_config_value;
+        uint8_t threshold = (uint8_t)(config & DRV8711_STALL_SDTHR_MASK);
+        uint8_t sample_config = (uint8_t)((config & DRV8711_STALL_SDCNT_MASK) >> DRV8711_STALL_SDCNT_SHIFT);
+        uint8_t divider_config = (uint8_t)((config & DRV8711_STALL_VDIV_MASK) >> DRV8711_STALL_VDIV_SHIFT);
+        status = DRV8711_ConfigureStallDetection(driver, threshold, sample_config, divider_config);
+        if (status != HAL_OK) {
+            goto recovery_failed;
+        }
+    }
+
+    // Clear hardware stall history separately.
+    status = DRV8711_ClearStall(driver);
+
+    if (status != HAL_OK) {
+        goto recovery_failed;
+    }
+
     // Verify final HW fault state
     status = DRV8711_ReadFaultStatus(driver, &faults);
     if (status != HAL_OK) {
@@ -1099,6 +1133,10 @@ HAL_StatusTypeDef DRV8711_RecoverFault(DRV8711_Handle *driver, DRV8711_Microstep
     driver->fault_latched = false;
     driver->fault_pending = false;
 
+    driver->stall_latched = false;
+    driver->stall_state = DRV8711_STALL_UNAVAILABLE;
+    driver->stall_monitor_start_step = 0U;
+
     __set_PRIMASK(primask);
 
     return HAL_OK;
@@ -1109,7 +1147,8 @@ HAL_StatusTypeDef DRV8711_RecoverFault(DRV8711_Handle *driver, DRV8711_Microstep
         driver->microstep_configured = false;
         driver->current_configured = false;
         driver->step_frequency_configured = false;
-
+        driver->stall_configured = false;
+        driver->stall_state = driver->stall_latched ? DRV8711_STALL_CONFIRMED : DRV8711_STALL_UNAVAILABLE;
         return status;
 }
 
@@ -1160,4 +1199,138 @@ HAL_StatusTypeDef DRV8711_ClearStall(DRV8711_Handle *driver) {
         return HAL_ERROR;
     }
     return HAL_OK;
+}
+
+HAL_StatusTypeDef DRV8711_ConfigureStallDetection(DRV8711_Handle *driver, uint8_t threshold, uint8_t sample_count_config, uint8_t voltage_divider_config) {
+    if (driver == NULL || driver->sleep_port == NULL || driver->sleep_pin == 0U || sample_count_config > 3U || voltage_divider_config > 3U) {
+        return HAL_ERROR;
+    }
+
+    if (driver->stepping || driver->finite_move_active || driver->profile_active || (HAL_GPIO_ReadPin(driver->sleep_port, driver->sleep_pin) == GPIO_PIN_RESET)) {
+        return HAL_BUSY;
+    }
+
+    uint16_t ctrl;
+    uint16_t stall_config;
+    uint16_t readback;
+    HAL_StatusTypeDef status;
+
+    status = DRV8711_ReadRegister(driver, DRV8711_REG_CTRL, &ctrl);
+    if (status != HAL_OK) {
+        return status;
+    }
+    if (ctrl & DRV8711_CTRL_ENBL_MASK) {
+        return HAL_BUSY;
+    }
+    if (ctrl & DRV8711_CTRL_EXSTALL_MASK) {
+        return HAL_ERROR;
+    }
+
+    stall_config =((uint16_t)threshold & DRV8711_STALL_SDTHR_MASK) | (((uint16_t)sample_count_config << DRV8711_STALL_SDCNT_SHIFT) & DRV8711_STALL_SDCNT_MASK) | (((uint16_t)voltage_divider_config << DRV8711_STALL_VDIV_SHIFT) & DRV8711_STALL_VDIV_MASK);
+    driver->stall_configured = false;
+    status = DRV8711_WriteRegister(driver, DRV8711_REG_STALL, stall_config);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    status = DRV8711_ReadRegister(driver, DRV8711_REG_STALL, &readback);
+    if (status != HAL_OK) {
+        return status;
+    }
+    if (readback != stall_config) {
+        return HAL_ERROR;
+    }
+
+    driver->stall_config_value = stall_config;
+    driver->stall_configured = true;
+    driver->stall_config_saved = true;
+    driver->stall_state = DRV8711_STALL_UNAVAILABLE;
+    driver->stall_monitor_start_step = 0U;
+
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef DRV8711_HandleStall(DRV8711_Handle *driver, const DRV8711_FaultStatus *faults, const DRV8711_StallQualification *qualification) {
+    if (driver == NULL || faults == NULL) {
+        return HAL_ERROR;
+    }
+
+    HAL_StatusTypeDef status = HAL_OK;
+
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+
+    driver->stall_history |= faults->stall_flags;
+    if (faults->fault_active) {
+        if (!driver->fault_latched) {
+            DRV8711_HandleFault(driver);
+        }
+        status = HAL_ERROR;
+        goto done;
+    }
+
+    if (driver->stall_latched) {
+        driver->stall_state = DRV8711_STALL_CONFIRMED;
+        status = HAL_ERROR;
+        goto done;
+    }
+
+    if (driver->fault_latched) {
+        driver->stall_state = DRV8711_STALL_UNAVAILABLE;
+        status = HAL_ERROR;
+        goto done;
+    }
+
+    uint32_t mode = (driver->expected_mode_bits & DRV8711_CTRL_MODE_MASK) >> DRV8711_CTRL_MODE_SHIFT;
+    if (!driver->stall_configured || !driver->microstep_configured || !driver->stepping || !driver->profile_active || qualification == NULL || mode == DRV8711_MICROSTEP_FULL || mode > DRV8711_MICROSTEP_256 || (driver->stall_config_value & DRV8711_STALL_SDTHR_MASK) == 0U) {
+        driver->stall_state = DRV8711_STALL_UNAVAILABLE;
+        driver->stall_monitor_start_step = 0U;
+        goto done;
+    }
+
+    if (mode != (uint32_t)qualification->mode || qualification->min_frequency_hz == 0U || qualification->max_frequency_hz < qualification->min_frequency_hz || driver->profile_current_hz < qualification->min_frequency_hz || driver->profile_current_hz > qualification->max_frequency_hz) {
+        driver->stall_state = DRV8711_STALL_UNAVAILABLE;
+        driver->stall_monitor_start_step = 0U;
+        goto done;
+    }
+
+    if (driver->stall_state == DRV8711_STALL_UNAVAILABLE) {
+        driver->stall_monitor_start_step = driver->steps_completed;
+        driver->stall_state = DRV8711_STALL_MONITORING;
+        goto done;
+    }
+
+    if (driver->stall_state == DRV8711_STALL_MONITORING) {
+        uint32_t sample_config = (driver->stall_config_value & DRV8711_STALL_SDCNT_MASK) >> DRV8711_STALL_SDCNT_SHIFT;
+        uint32_t sample_count = 1U << sample_config;
+        uint32_t microstep_ratio = 1U << mode;
+        uint32_t required_steps = (sample_count + 1U) * microstep_ratio;
+        uint32_t elapsed_steps = driver->steps_completed - driver->stall_monitor_start_step;
+        if (elapsed_steps >= required_steps) {
+            driver->stall_state = DRV8711_STALL_ARMED;
+        }
+        goto done;
+    }
+
+    if (driver->stall_state == DRV8711_STALL_ARMED) {
+        if (faults->raw_status & DRV8711_STATUS_STD) {
+            driver->stall_state = DRV8711_STALL_CONFIRMED;
+            driver->stall_latched = true;
+            driver->position_uncertain = true;
+            DRV8711_HandleFault(driver);
+            status = HAL_ERROR;
+        }
+    }
+
+    done:
+        __set_PRIMASK(primask);
+        return status;
+}
+
+HAL_StatusTypeDef DRV8711_RecoverFault(DRV8711_Handle *driver, DRV8711_MicrostepMode mode, uint16_t current_mA) {
+    return DRV8711_RecoverInternal(driver, mode, current_mA, false);
+}
+
+HAL_StatusTypeDef DRV8711_RecoverStall(DRV8711_Handle *driver, DRV8711_MicrostepMode mode, uint16_t current_mA) {
+    return DRV8711_RecoverInternal(driver, mode, current_mA, true);
 }
