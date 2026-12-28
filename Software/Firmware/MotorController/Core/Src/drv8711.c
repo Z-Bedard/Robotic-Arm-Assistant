@@ -1334,3 +1334,87 @@ HAL_StatusTypeDef DRV8711_RecoverFault(DRV8711_Handle *driver, DRV8711_Microstep
 HAL_StatusTypeDef DRV8711_RecoverStall(DRV8711_Handle *driver, DRV8711_MicrostepMode mode, uint16_t current_mA) {
     return DRV8711_RecoverInternal(driver, mode, current_mA, true);
 }
+
+HAL_StatusTypeDef DRV8711_ResetHardware(DRV8711_Handle *driver, DRV8711_FaultStatus *before_reset) {
+    if (driver == NULL || before_reset == NULL || driver->reset_port == NULL || driver->reset_pin == 0U || driver->sleep_port == NULL || driver->sleep_pin == 0U) {
+        return HAL_ERROR;
+    }
+
+    if (driver->stepping || driver->finite_move_active || driver->profile_active) {
+        return HAL_BUSY;
+    }
+
+    if (driver->fault_latched || driver->stall_latched) {
+        return HAL_ERROR;
+    }
+
+    // Keep driver asleep.
+    HAL_GPIO_WritePin(driver->sleep_port, driver->sleep_pin, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(driver->reset_port, driver->reset_pin, GPIO_PIN_RESET);
+
+    // Capture existing hardware status.
+    HAL_StatusTypeDef status = DRV8711_ReadFaultStatus(driver, before_reset);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    driver->stall_history |= before_reset->stall_flags;
+
+    // Reject electrical faults other than UVLO.
+    if ((before_reset->fault_flags & ~DRV8711_STATUS_UVLO) != 0U) {
+        return HAL_ERROR;
+    }
+
+    // Reject unexplained active FAULT pin.
+    if (before_reset->fault_pin_active && before_reset->fault_flags != DRV8711_STATUS_UVLO) {
+        return HAL_ERROR;
+    }
+
+    // Disable outputs before waking.
+    status = DRV8711_Disable(driver);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    // Invalidate existing configuration.
+    driver->microstep_configured = false;
+    driver->current_configured = false;
+    driver->step_frequency_configured = false;
+    driver->stall_configured = false;
+
+    driver->position_uncertain = true;
+    driver->stall_state = DRV8711_STALL_UNAVAILABLE;
+    driver->stall_monitor_start_step = 0U;
+
+    // Wake driver.
+    HAL_GPIO_WritePin( driver->sleep_port, driver->sleep_pin, GPIO_PIN_SET);
+    HAL_Delay(10);
+
+    // Check whether the undervoltage condition has resolved.
+    DRV8711_FaultStatus wake_faults = {0};
+    status = DRV8711_ReadFaultStatus(driver, &wake_faults);
+    if (status != HAL_OK || wake_faults.fault_pin_active || (wake_faults.fault_flags & ~DRV8711_STATUS_UVLO) != 0U) {
+        goto reset_failed;
+    }
+
+    // Assert RESET.
+    HAL_GPIO_WritePin(driver->reset_port, driver->reset_pin, GPIO_PIN_SET);
+    HAL_Delay(10);
+
+    // Release RESET.
+    HAL_GPIO_WritePin(driver->reset_port, driver->reset_pin, GPIO_PIN_RESET);
+    HAL_Delay(10);
+
+    // Verify outputs remain disabled.
+    uint16_t ctrl;
+    status = DRV8711_ReadRegister(driver, DRV8711_REG_CTRL, &ctrl);
+    if (status != HAL_OK || (ctrl & DRV8711_CTRL_ENBL_MASK)) {
+        goto reset_failed;
+    }
+
+    return HAL_OK;
+
+reset_failed:
+    HAL_GPIO_WritePin(driver->sleep_port, driver->sleep_pin, GPIO_PIN_RESET);
+    return HAL_ERROR;
+}

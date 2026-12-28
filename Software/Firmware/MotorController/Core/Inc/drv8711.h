@@ -69,6 +69,8 @@ typedef struct {
     uint16_t fault_pin;
     GPIO_TypeDef *dir_port;
     uint16_t dir_pin;
+    GPIO_TypeDef *reset_port;
+    uint16_t reset_pin;
     bool microstep_configured;
     bool current_configured;
     uint16_t expected_mode_bits;
@@ -152,4 +154,5 @@ HAL_StatusTypeDef DRV8711_ClearStall(DRV8711_Handle *driver);
 HAL_StatusTypeDef DRV8711_RecoverFault(DRV8711_Handle *driver, DRV8711_MicrostepMode mode, uint16_t current_mA);
 HAL_StatusTypeDef DRV8711_RecoverStall(DRV8711_Handle *driver, DRV8711_MicrostepMode mode, uint16_t current_mA);
 HAL_StatusTypeDef DRV8711_ConfigureStallDetection(DRV8711_Handle *driver, uint8_t threshold, uint8_t sample_count_config, uint8_t voltage_divider_config);
+HAL_StatusTypeDef DRV8711_ResetHardware(DRV8711_Handle *driver, DRV8711_FaultStatus *before_reset);
 #endif
