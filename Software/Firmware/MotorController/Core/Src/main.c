@@ -28,6 +28,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "drv8711.h"
+#include <stdbool.h>
 #include <stdint.h>
 
 /* USER CODE END Includes */
@@ -39,13 +40,31 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define MOTOR_TEST_START_HZ      50U
-#define MOTOR_TEST_MAX_HZ        100U
-#define MOTOR_TEST_ACCELERATION  2000U
+#define MOTOR_TEST_MICROSTEP       DRV8711_MICROSTEP_FULL
 
-#define MOTOR_TEST_PAUSE_MS      1000U
-#define MOTOR_TEST_TIMEOUT_MS    15000U
-#define MOTOR_TEST_STEPS         200U
+#define MOTOR_TEST_START_HZ        100U
+#define MOTOR_TEST_MAX_HZ          750U
+#define MOTOR_TEST_ACCELERATION    2000U
+
+#define MOTOR_TEST_DURATION_MS     8000U
+
+// Steps required for each acceleration/deceleration ramp.
+#define MOTOR_TEST_RAMP_STEPS \
+    ((MOTOR_TEST_MAX_HZ * MOTOR_TEST_MAX_HZ - \
+      MOTOR_TEST_START_HZ * MOTOR_TEST_START_HZ + \
+      2U * MOTOR_TEST_ACCELERATION - 1U) / \
+      (2U * MOTOR_TEST_ACCELERATION))
+
+// Steps at constant speed.
+#define MOTOR_TEST_CRUISE_STEPS \
+    ((MOTOR_TEST_MAX_HZ * MOTOR_TEST_DURATION_MS) / 1000U)
+
+// Total movement length.
+#define MOTOR_TEST_STEPS \
+    (2U * MOTOR_TEST_RAMP_STEPS + MOTOR_TEST_CRUISE_STEPS)
+
+#define MOTOR_TEST_TIMEOUT_MS \
+    (MOTOR_TEST_DURATION_MS + 5000U)
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -75,7 +94,33 @@ volatile bool motor_test_requested = true;
 bool motor_test_started = false;
 bool motor_test_finished = false;
 
+HAL_StatusTypeDef stall_clear_status = HAL_ERROR;
 
+uint16_t stall_status_before = 0U;
+uint16_t stall_status_after = 0U;
+
+HAL_StatusTypeDef fault_clear_status = HAL_ERROR;
+
+uint16_t startup_status_before = 0U;
+uint16_t status_after_fault_clear = 0U;
+
+HAL_StatusTypeDef stall_config_status = HAL_ERROR;
+
+HAL_StatusTypeDef stall_handler_status = HAL_ERROR;
+
+static const DRV8711_StallQualification motor1_stall_qualification = {
+    .mode = MOTOR_TEST_MICROSTEP,
+    .min_frequency_hz = 0U,
+    .max_frequency_hz = 0U
+};
+
+HAL_StatusTypeDef hardware_reset_status = HAL_ERROR;
+
+uint16_t startup_status_after_reset = 0U;
+
+DRV8711_FaultStatus pre_reset_faults = {0};
+
+uint16_t stall_register_after_reset = 0U;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -111,39 +156,54 @@ static HAL_StatusTypeDef Motor1_Init(void)
 
     motor1.sleep_port = Motor1_SLEEP_GPIO_Port;
     motor1.sleep_pin = Motor1_SLEEP_Pin;
+
+    motor1.reset_port = Motor1_RESET_GPIO_Port;
+    motor1.reset_pin = Motor1_RESET_Pin;
+
     // Initialize driver.
     status = DRV8711_Init(&motor1);
     if (status != HAL_OK) {
         return status;
     }
 
-    // Keep driver asleep.
-    HAL_GPIO_WritePin(
-        motor1.sleep_port,
-        motor1.sleep_pin,
-        GPIO_PIN_RESET
+    // Reset hardware to a known initial state.
+    hardware_reset_status = DRV8711_ResetHardware(
+        &motor1,
+        &pre_reset_faults
     );
 
-    // Ensure outputs are disabled.
-    status = DRV8711_Disable(&motor1);
+    startup_status_before = pre_reset_faults.raw_status;
+
+    if (hardware_reset_status != HAL_OK) {
+        return hardware_reset_status;
+    }
+
+    // Verify hardware status following reset.
+    status = DRV8711_ReadFaultStatus(
+        &motor1,
+        &motor1_faults
+    );
 
     if (status != HAL_OK) {
         return status;
     }
 
-    // Wake driver.
-    HAL_GPIO_WritePin(
-        motor1.sleep_port,
-        motor1.sleep_pin,
-        GPIO_PIN_SET
+    status = DRV8711_ReadRegister(
+        &motor1,
+        DRV8711_REG_STALL,
+        &stall_register_after_reset
     );
 
-    HAL_Delay(10);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    startup_status_after_reset = motor1_faults.raw_status;
 
     // Configure microstepping.
     status = DRV8711_SetMicrostepping(
         &motor1,
-        DRV8711_MICROSTEP_FULL
+        MOTOR_TEST_MICROSTEP
     );
 
     if (status != HAL_OK) {
@@ -151,7 +211,7 @@ static HAL_StatusTypeDef Motor1_Init(void)
     }
 
     // Configure current limit.
-    status = DRV8711_SetCurrentLimit(&motor1, 1000U);
+    status = DRV8711_SetCurrentLimit(&motor1, 1500U);
 
     if (status != HAL_OK) {
         return status;
@@ -167,15 +227,17 @@ static HAL_StatusTypeDef Motor1_Init(void)
         return status;
     }
 
-    // Clear previously latched undervoltage fault only.
-    if (motor1_faults.raw_status == DRV8711_STATUS_UVLO &&
-        !motor1_faults.fault_pin_active)
+    // Handle electrical faults first.
+    if (motor1_faults.fault_active)
     {
-        status = DRV8711_ClearFaults(&motor1);
-
-        if (status != HAL_OK) {
-            return status;
+        // Only acknowledge resolved UVLO automatically.
+        if (motor1_faults.fault_flags != DRV8711_STATUS_UVLO ||
+            motor1_faults.fault_pin_active)
+        {
+            return HAL_ERROR;
         }
+
+        fault_clear_status = DRV8711_ClearFaults(&motor1);
 
         status = DRV8711_ReadFaultStatus(
             &motor1,
@@ -185,9 +247,62 @@ static HAL_StatusTypeDef Motor1_Init(void)
         if (status != HAL_OK) {
             return status;
         }
+
+        status_after_fault_clear = motor1_faults.raw_status;
+
+        if (fault_clear_status != HAL_OK ||
+            motor1_faults.fault_active)
+        {
+            return HAL_ERROR;
+        }
     }
 
-    // Reject remaining faults.
+    // Configure internal stall detection.
+    stall_config_status =
+        DRV8711_ConfigureStallDetection(
+            &motor1,
+            0U,
+            2U,
+            0U
+        );
+
+    if (stall_config_status != HAL_OK) {
+        return stall_config_status;
+    }
+
+    status = DRV8711_ReadFaultStatus(
+        &motor1,
+        &motor1_faults
+    );
+
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    // Handle latched stall history separately.
+    if (motor1_faults.raw_status & DRV8711_STATUS_STDLAT)
+    {
+        stall_status_before = motor1_faults.raw_status;
+
+        stall_clear_status = DRV8711_ClearStall(&motor1);
+
+        status = DRV8711_ReadFaultStatus(
+            &motor1,
+            &motor1_faults
+        );
+
+        if (status != HAL_OK) {
+            return status;
+        }
+
+        stall_status_after = motor1_faults.raw_status;
+
+        if (stall_clear_status != HAL_OK) {
+            return stall_clear_status;
+        }
+    }
+
+    // Retain the existing conservative startup check.
     if (motor1_faults.fault_active ||
         motor1_faults.stall_detected)
     {
@@ -212,16 +327,26 @@ static HAL_StatusTypeDef Motor1_CheckFault(void)
                 &motor1_faults
             );
 
-        if (status != HAL_OK ||
-            motor1_faults.fault_active ||
-            motor1_faults.stall_detected)
+        // Communication failure requires shutdown.
+        if (status != HAL_OK)
         {
             if (!motor1.fault_latched) {
                 DRV8711_HandleFault(&motor1);
             }
         }
+        else
+        {
+            // Evaluate electrical faults and stall conditions.
+            stall_handler_status =
+                DRV8711_HandleStall(
+                    &motor1,
+                    &motor1_faults,
+                    &motor1_stall_qualification
+                );
+        }
     }
 
+    // Service any latched fault or confirmed stall.
     if (motor1.fault_pending)
     {
         fault_service_status =
@@ -231,7 +356,11 @@ static HAL_StatusTypeDef Motor1_CheckFault(void)
             );
     }
 
-    return motor1.fault_latched ? HAL_ERROR : HAL_OK;
+    return (motor1.fault_latched ||
+            motor1.stall_latched ||
+            motor1.fault_pending)
+           ? HAL_ERROR
+           : HAL_OK;
 }
 
 static HAL_StatusTypeDef Motor1_WaitForMove(uint32_t timeout_ms) {
@@ -323,41 +452,16 @@ static HAL_StatusTypeDef Motor1_RunTest(void)
         goto test_failed;
     }
 
-    // Move forward.
-    forward_status = Motor1_Move(
-        DRV8711_DIRECTION_FORWARD
-    );
+    // Accelerate, maintain speed, then decelerate.
+    forward_status =
+        Motor1_Move(DRV8711_DIRECTION_FORWARD);
 
     if (forward_status != HAL_OK) {
         status = forward_status;
         goto test_failed;
     }
 
-    // Pause while maintaining holding torque.
-    uint32_t pause_start = HAL_GetTick();
-
-    while ((HAL_GetTick() - pause_start) <
-        MOTOR_TEST_PAUSE_MS)
-    {
-        if (Motor1_CheckFault() != HAL_OK) {
-            status = HAL_ERROR;
-            goto test_failed;
-        }
-
-        HAL_Delay(10);
-    }
-
-    // Move in reverse.
-    reverse_status = Motor1_Move(
-        DRV8711_DIRECTION_REVERSE
-    );
-
-    if (reverse_status != HAL_OK) {
-        status = reverse_status;
-        goto test_failed;
-    }
-
-    // Disable motor after successful completion.
+    // Disable motor outputs.
     disable_status = DRV8711_Disable(&motor1);
 
     if (disable_status != HAL_OK) {
@@ -369,14 +473,12 @@ static HAL_StatusTypeDef Motor1_RunTest(void)
 
 test_failed:
 
-    // Stop stepping and assert hardware sleep.
     if (!motor1.fault_latched) {
         DRV8711_HandleFault(&motor1);
     }
 
     return status;
 }
-
 /* USER CODE END 0 */
 
 /**
