@@ -19,8 +19,6 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "spi.h"
-#include "stm32f4xx_hal.h"
-#include "stm32f4xx_hal_def.h"
 #include "tim.h"
 #include "usart.h"
 #include "gpio.h"
@@ -40,31 +38,28 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define MOTOR_TEST_MICROSTEP       DRV8711_MICROSTEP_FULL
+#define MOTOR_TEST_CURRENT_MA       2000U
 
-#define MOTOR_TEST_START_HZ        100U
-#define MOTOR_TEST_MAX_HZ          750U
-#define MOTOR_TEST_ACCELERATION    2000U
+#define MOTOR_TEST_MICROSTEP        DRV8711_MICROSTEP_FULL
+#define MOTOR_TEST_DECAY_MODE       DRV8711_DECAY_AUTO_MIXED
+#define MOTOR_TEST_FULL_STEPS       200U
 
-#define MOTOR_TEST_DURATION_MS     8000U
+#define MOTOR_TEST_DURATION_S       5U
+#define MOTOR_TEST_START_HZ         100U
+#define MOTOR_TEST_ACCELERATION     500U
+#define MOTOR_TEST_PAUSE_MS         1000U
 
-// Steps required for each acceleration/deceleration ramp.
-#define MOTOR_TEST_RAMP_STEPS \
-    ((MOTOR_TEST_MAX_HZ * MOTOR_TEST_MAX_HZ - \
-      MOTOR_TEST_START_HZ * MOTOR_TEST_START_HZ + \
-      2U * MOTOR_TEST_ACCELERATION - 1U) / \
-      (2U * MOTOR_TEST_ACCELERATION))
+#define MOTOR_TEST_MICROSTEP_RATIO \
+    (1U << MOTOR_TEST_MICROSTEP)
 
-// Steps at constant speed.
-#define MOTOR_TEST_CRUISE_STEPS \
-    ((MOTOR_TEST_MAX_HZ * MOTOR_TEST_DURATION_MS) / 1000U)
+#define MOTOR_TEST_REVOLUTION_STEPS \
+    (MOTOR_TEST_FULL_STEPS * MOTOR_TEST_MICROSTEP_RATIO)
 
-// Total movement length.
 #define MOTOR_TEST_STEPS \
-    (2U * MOTOR_TEST_RAMP_STEPS + MOTOR_TEST_CRUISE_STEPS)
+    (MOTOR_TEST_DURATION_S * motor_test_frequency_hz)
 
 #define MOTOR_TEST_TIMEOUT_MS \
-    (MOTOR_TEST_DURATION_MS + 5000U)
+    ((MOTOR_TEST_DURATION_S * 1000U) + 10000U)
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -86,7 +81,6 @@ HAL_StatusTypeDef fault_service_status = HAL_ERROR;
 
 HAL_StatusTypeDef enable_status = HAL_ERROR;
 HAL_StatusTypeDef forward_status = HAL_ERROR;
-HAL_StatusTypeDef reverse_status = HAL_ERROR;
 HAL_StatusTypeDef disable_status = HAL_ERROR;
 HAL_StatusTypeDef motor_test_status = HAL_ERROR;
 
@@ -108,7 +102,7 @@ HAL_StatusTypeDef stall_config_status = HAL_ERROR;
 
 HAL_StatusTypeDef stall_handler_status = HAL_ERROR;
 
-static const DRV8711_StallQualification motor1_stall_qualification = {
+static DRV8711_StallQualification motor1_stall_qualification = {
     .mode = MOTOR_TEST_MICROSTEP,
     .min_frequency_hz = 0U,
     .max_frequency_hz = 0U
@@ -121,6 +115,21 @@ uint16_t startup_status_after_reset = 0U;
 DRV8711_FaultStatus pre_reset_faults = {0};
 
 uint16_t stall_register_after_reset = 0U;
+
+static const uint32_t motor_test_frequencies[] = {
+    250U,
+    500U,
+    750U,
+    867U,
+    1000U
+};
+
+volatile uint32_t motor_test_frequency_hz = 0U;
+volatile uint32_t motor_test_frequencies_completed = 0U;
+
+volatile uint32_t spi_read_error_count = 0U;
+volatile uint16_t spi_failed_raw_status = 0U;
+volatile HAL_StatusTypeDef spi_failed_status = HAL_OK;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -211,12 +220,19 @@ static HAL_StatusTypeDef Motor1_Init(void)
     }
 
     // Configure current limit.
-    status = DRV8711_SetCurrentLimit(&motor1, 1500U);
+    status = DRV8711_SetCurrentLimit(&motor1, MOTOR_TEST_CURRENT_MA);
 
     if (status != HAL_OK) {
         return status;
     }
 
+    // Configure decay mode.
+    status = DRV8711_SetDecayMode(&motor1, MOTOR_TEST_DECAY_MODE);
+
+    if (status != HAL_OK) {
+        return status;
+    }
+    
     // Read fault status.
     status = DRV8711_ReadFaultStatus(
         &motor1,
@@ -330,6 +346,10 @@ static HAL_StatusTypeDef Motor1_CheckFault(void)
         // Communication failure requires shutdown.
         if (status != HAL_OK)
         {
+            spi_read_error_count++;
+            spi_failed_raw_status = motor1_faults.raw_status;
+            spi_failed_status = status;
+            
             if (!motor1.fault_latched) {
                 DRV8711_HandleFault(&motor1);
             }
@@ -423,7 +443,7 @@ static HAL_StatusTypeDef Motor1_Move(DRV8711_Direction direction) {
         &motor1,
         MOTOR_TEST_STEPS,
         MOTOR_TEST_START_HZ,
-        MOTOR_TEST_MAX_HZ,
+        motor_test_frequency_hz,
         MOTOR_TEST_ACCELERATION
     );
 
@@ -544,7 +564,7 @@ int main(void)
     __set_PRIMASK(primask);
 
     HAL_Delay(3000);
-    /* USER CODE END 2 */
+  /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
@@ -555,19 +575,51 @@ int main(void)
     /* USER CODE BEGIN 3 */
     HAL_StatusTypeDef health = Motor1_CheckFault();
 
-    if (motor_test_requested &&
-        !motor_test_started &&
-        health == HAL_OK)
-    {
-        motor_test_started = true;
+        if (motor_test_requested &&
+            !motor_test_started &&
+            health == HAL_OK)
+        {
+            motor_test_started = true;
+            motor_test_frequencies_completed = 0U;
 
-        motor_test_status = Motor1_RunTest();
+            for (uint32_t i = 0U;
+                i < sizeof(motor_test_frequencies) /
+                    sizeof(motor_test_frequencies[0]);
+                i++)
+            {
+                if (Motor1_CheckFault() != HAL_OK)
+                {
+                    motor_test_status = HAL_ERROR;
+                    break;
+                }
 
-        motor_test_finished = true;
+                motor_test_frequency_hz =
+                    motor_test_frequencies[i];
+
+                motor_test_status = Motor1_RunTest();
+
+                if (motor_test_status != HAL_OK)
+                {
+                    break;
+                }
+
+                if (Motor1_CheckFault() != HAL_OK)
+                {
+                    motor_test_status = HAL_ERROR;
+                    break;
+                }
+
+                motor_test_frequencies_completed++;
+
+                HAL_Delay(MOTOR_TEST_PAUSE_MS);
+            }
+
+            motor_test_finished = true;
+            motor_test_requested = false;
+        }
+
+        HAL_Delay(10);
     }
-
-    HAL_Delay(10);
-  }
   /* USER CODE END 3 */
 }
 

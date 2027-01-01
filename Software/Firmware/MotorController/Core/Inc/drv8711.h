@@ -48,6 +48,15 @@ typedef enum {
 } DRV8711_MicrostepMode;
 
 typedef enum {
+    DRV8711_DECAY_SLOW           = 0,
+    DRV8711_DECAY_SLOW_MIXED     = 1,
+    DRV8711_DECAY_FAST           = 2,
+    DRV8711_DECAY_MIXED          = 3,
+    DRV8711_DECAY_SLOW_AUTO      = 4,
+    DRV8711_DECAY_AUTO_MIXED     = 5
+} DRV8711_DecayMode;
+
+typedef enum {
     DRV8711_DIRECTION_FORWARD = 0,
     DRV8711_DIRECTION_REVERSE = 1
 } DRV8711_Direction;
@@ -75,6 +84,7 @@ typedef struct {
     bool current_configured;
     uint16_t expected_mode_bits;
     uint16_t expected_torque_bits;
+    uint16_t expected_isgain_bits;
     TIM_HandleTypeDef *htim;
     uint32_t tim_channel;
     uint32_t timer_clock_hz;
@@ -106,6 +116,8 @@ typedef struct {
     volatile bool stall_latched;
     volatile bool stall_configured;
     bool stall_config_saved;
+    volatile bool decay_configured;
+    uint16_t decay_config_value;
 } DRV8711_Handle;
 
 typedef struct {
@@ -155,4 +167,5 @@ HAL_StatusTypeDef DRV8711_RecoverFault(DRV8711_Handle *driver, DRV8711_Microstep
 HAL_StatusTypeDef DRV8711_RecoverStall(DRV8711_Handle *driver, DRV8711_MicrostepMode mode, uint16_t current_mA);
 HAL_StatusTypeDef DRV8711_ConfigureStallDetection(DRV8711_Handle *driver, uint8_t threshold, uint8_t sample_count_config, uint8_t voltage_divider_config);
 HAL_StatusTypeDef DRV8711_ResetHardware(DRV8711_Handle *driver, DRV8711_FaultStatus *before_reset);
+HAL_StatusTypeDef DRV8711_SetDecayMode(DRV8711_Handle *driver, DRV8711_DecayMode mode);
 #endif

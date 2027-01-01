@@ -8,6 +8,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define DRV8711_SPI_DEBUG 1
+
 #define DRV8711_READ_BIT   0x8000U
 #define DRV8711_DATA_MASK  0x0FFFU
 #define DRV8711_ADDR_SHIFT 12U
@@ -25,8 +27,9 @@
 #define DRV8711_TORQUE_MASK       0x00FFU
 #define DRV8711_SMPLTH_MASK       0x0700U
 #define DRV8711_RSENSE_MOHM       30U
-#define DRV8711_ISGAIN            20U
-#define DRV8711_ISGAIN_CONFIG     2U
+#define DRV8711_ISGAIN_MIN        5U
+#define DRV8711_ISGAIN_MAX        40U
+#define DRV8711_ISGAIN_MAX_CONFIG 3U
 #define DRV8711_MAX_CURRENT_MA    4000U
 
 // Step Frequency Macors
@@ -44,6 +47,24 @@
 #define DRV8711_STALL_SDCNT_SHIFT  8U
 #define DRV8711_STALL_VDIV_MASK    0x0C00U
 #define DRV8711_STALL_VDIV_SHIFT   10U
+
+// Decay Configuration Macros
+#define DRV8711_DECAY_TDECAY_MASK  0x00FFU
+#define DRV8711_DECAY_DECMOD_MASK  0x0700U
+#define DRV8711_DECAY_DECMOD_SHIFT 8U
+#define DRV8711_DECAY_DEFAULT      0x0110U
+
+
+// TEMP - DEBUG
+#if DRV8711_SPI_DEBUG
+
+static volatile bool spi_diag_captured = false;
+static volatile uint16_t spi_diag_tx = 0U;
+static volatile uint16_t spi_diag_rx = 0U;
+static volatile HAL_StatusTypeDef spi_diag_status = HAL_OK;
+static volatile uint32_t spi_diag_hal_error = 0U;
+
+#endif 
 
 static uint32_t DRV8711_IntegerSqrt(uint32_t value) {
     uint32_t low = 0U;
@@ -73,8 +94,9 @@ HAL_StatusTypeDef DRV8711_Init(DRV8711_Handle *driver) {
     HAL_GPIO_WritePin(driver->cs_port, driver->cs_pin, GPIO_PIN_RESET);
     driver->microstep_configured = false;
     driver->current_configured = false;
-    driver->expected_mode_bits = 0;
-    driver->expected_torque_bits = 0;
+    driver->expected_mode_bits = 0U;
+    driver->expected_torque_bits = 0U;
+    driver->expected_isgain_bits = 0U;
     driver->step_frequency_configured = false;
     driver->stepping = false;
     driver->steps_remaining = 0U;
@@ -101,17 +123,19 @@ HAL_StatusTypeDef DRV8711_Init(DRV8711_Handle *driver) {
     driver->stall_configured = false;
     driver->stall_config_value = 0U;
     driver->stall_config_saved = false;
+    driver->decay_configured = false;
+    driver->decay_config_value = DRV8711_DECAY_DEFAULT;
     return HAL_OK;
 }
 
 static HAL_StatusTypeDef DRV8711_Transfer(DRV8711_Handle *driver, uint16_t tx_data, uint16_t *rx_data) {
     uint8_t tx_buffer[2];
-    uint8_t rx_buffer[2];
+    uint8_t rx_buffer[2] = {0U, 0U};
 
     tx_buffer[0] = (uint8_t)(tx_data >> 8);
     tx_buffer[1] = (uint8_t)(tx_data & 0xFFU);
 
-    // Select the driver (active HIGH).
+    // Select the driver.
     HAL_GPIO_WritePin(driver->cs_port, driver->cs_pin, GPIO_PIN_SET);
 
     HAL_StatusTypeDef status = HAL_SPI_TransmitReceive(driver->hspi, tx_buffer, rx_buffer, 2, DRV8711_TIMEOUT_MS);
@@ -119,8 +143,23 @@ static HAL_StatusTypeDef DRV8711_Transfer(DRV8711_Handle *driver, uint16_t tx_da
     // Deselect the driver.
     HAL_GPIO_WritePin(driver->cs_port, driver->cs_pin, GPIO_PIN_RESET);
 
+    uint16_t received = ((uint16_t)rx_buffer[0] << 8) | rx_buffer[1];
+
+    #if DRV8711_SPI_DEBUG
+    // Capture the first SPI failure.
+    if (!spi_diag_captured && (status != HAL_OK || (tx_data == 0xF000U && (received & DRV8711_DATA_MASK) == 0x0FFFU))) {
+        spi_diag_tx = tx_data;
+        spi_diag_rx = received;
+        spi_diag_status = status;
+        spi_diag_hal_error = HAL_SPI_GetError(driver->hspi);
+
+        spi_diag_captured = true;
+    }
+
+    #endif
+
     if (status == HAL_OK && rx_data != NULL) {
-        *rx_data = ((uint16_t)rx_buffer[0] << 8) | rx_buffer[1];
+        *rx_data = received;
     }
 
     return status;
@@ -150,6 +189,91 @@ HAL_StatusTypeDef DRV8711_ReadRegister(DRV8711_Handle *driver, DRV8711_Register 
     }
 
     return status;
+}
+
+static HAL_StatusTypeDef DRV8711_ApplyDecayConfig(DRV8711_Handle *driver, uint16_t config) {
+    if (driver == NULL) {
+        return HAL_ERROR;
+    }
+
+    driver->decay_configured = false;
+
+    // Reject reserved register bits and decay modes.
+    if ((config & ~(DRV8711_DECAY_TDECAY_MASK | DRV8711_DECAY_DECMOD_MASK)) != 0U || ((config & DRV8711_DECAY_DECMOD_MASK) >> DRV8711_DECAY_DECMOD_SHIFT) > DRV8711_DECAY_AUTO_MIXED) {
+        return HAL_ERROR;
+    }
+
+    if (driver->stepping) {
+        return HAL_BUSY;
+    }
+
+    uint16_t ctrl;
+    uint16_t readback;
+
+    HAL_StatusTypeDef status;
+
+    // Ensure motor outputs are disabled.
+    status = DRV8711_ReadRegister(driver, DRV8711_REG_CTRL, &ctrl);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    if (ctrl & DRV8711_CTRL_ENBL_MASK) {
+        return HAL_BUSY;
+    }
+
+    // Write the decay configuration.
+    status = DRV8711_WriteRegister(driver, DRV8711_REG_DECAY, config);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    // Verify the written configuration.
+    status = DRV8711_ReadRegister(driver, DRV8711_REG_DECAY, &readback);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    if (readback != config) {
+        return HAL_ERROR;
+    }
+
+    driver->decay_config_value = config;
+    driver->decay_configured = true;
+
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef DRV8711_SetDecayMode(DRV8711_Handle *driver, DRV8711_DecayMode mode) {
+    if (driver == NULL) {
+        return HAL_ERROR;
+    }
+
+    driver->decay_configured = false;
+
+    if ((unsigned int)mode > DRV8711_DECAY_AUTO_MIXED) {
+        return HAL_ERROR;
+    }
+
+    uint16_t decay_reg;
+
+    HAL_StatusTypeDef status = DRV8711_ReadRegister(driver, DRV8711_REG_DECAY, &decay_reg);
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    // Reject invalid register responses.
+    if ((decay_reg & 0x0800U) != 0U) {
+        return HAL_ERROR;
+    }
+
+    // Preserve the existing TDECAY configuration.
+    decay_reg &= DRV8711_DECAY_TDECAY_MASK;
+
+    // Insert the requested decay mode.
+    decay_reg |= ((uint16_t)mode << DRV8711_DECAY_DECMOD_SHIFT);
+
+    return DRV8711_ApplyDecayConfig(driver, decay_reg);
 }
 
 HAL_StatusTypeDef DRV8711_SetMicrostepping(DRV8711_Handle *driver, DRV8711_MicrostepMode mode) {
@@ -203,9 +327,9 @@ HAL_StatusTypeDef DRV8711_SetCurrentLimit(DRV8711_Handle *driver, uint16_t curre
     if (driver == NULL) {
         return HAL_ERROR;
     }
-    driver->current_configured = false;
 
-    if (current_mA == 0 || current_mA > DRV8711_MAX_CURRENT_MA) {
+    driver->current_configured = false;
+    if (current_mA == 0U || current_mA > DRV8711_MAX_CURRENT_MA) {
         return HAL_ERROR;
     }
 
@@ -214,6 +338,8 @@ HAL_StatusTypeDef DRV8711_SetCurrentLimit(DRV8711_Handle *driver, uint16_t curre
     uint16_t readback;
 
     HAL_StatusTypeDef status;
+
+    // Read CTRL and ensure outputs are disabled.
     status = DRV8711_ReadRegister(driver, DRV8711_REG_CTRL, &ctrl);
     if (status != HAL_OK) {
         return status;
@@ -223,54 +349,73 @@ HAL_StatusTypeDef DRV8711_SetCurrentLimit(DRV8711_Handle *driver, uint16_t curre
         return HAL_BUSY;
     }
 
-    // Calculate and validate theoretical torque
-    uint32_t torque_value = ((uint32_t)current_mA * 256U * DRV8711_ISGAIN * DRV8711_RSENSE_MOHM) / 2750000U;
+    // Start with the highest available gain.
+    uint32_t gain = DRV8711_ISGAIN_MAX;
+    uint16_t gain_config = DRV8711_ISGAIN_MAX_CONFIG;
+
+    uint32_t torque_value = ((uint32_t)current_mA * 256U * gain * DRV8711_RSENSE_MOHM) / 2750000U;
+
+    // Reduce gain until TORQUE fits within 8 bits.
+    while (torque_value > DRV8711_TORQUE_MASK && gain > DRV8711_ISGAIN_MIN) {
+        gain >>= 1;
+        gain_config--;
+        torque_value = ((uint32_t)current_mA * 256U * gain * DRV8711_RSENSE_MOHM) / 2750000U;
+    }
+
+    // Validate calculated TORQUE.
     if (torque_value == 0U || torque_value > DRV8711_TORQUE_MASK) {
         return HAL_ERROR;
     }
 
+    // Read existing TORQUE register.
     status = DRV8711_ReadRegister(driver, DRV8711_REG_TORQUE, &torque_reg);
     if (status != HAL_OK) {
         return status;
     }
 
+    // Configure the selected current-sense gain.
     ctrl &= ~DRV8711_CTRL_ISGAIN_MASK;
     ctrl &= ~DRV8711_CTRL_RSTEP_MASK;
-    ctrl |= (DRV8711_ISGAIN_CONFIG << DRV8711_CTRL_ISGAIN_SHIFT);
+    ctrl |= (gain_config << DRV8711_CTRL_ISGAIN_SHIFT);
 
+    // Preserve stall sampling configuration.
     torque_reg &= DRV8711_SMPLTH_MASK;
     torque_reg |= (uint16_t)torque_value;
 
-    // Write updated ctrl
+    // Write CTRL.
     status = DRV8711_WriteRegister(driver, DRV8711_REG_CTRL, ctrl);
     if (status != HAL_OK) {
         return status;
     }
 
-    // Write updated torque
+    // Write TORQUE.
     status = DRV8711_WriteRegister(driver, DRV8711_REG_TORQUE, torque_reg);
     if (status != HAL_OK) {
         return status;
     }
 
-    // Verify ctrl
+    // Verify CTRL.
     status = DRV8711_ReadRegister(driver, DRV8711_REG_CTRL, &readback);
     if (status != HAL_OK) {
         return status;
     }
+
     if ((readback & ~DRV8711_CTRL_RSTEP_MASK) != ctrl) {
         return HAL_ERROR;
     }
 
-    // Verify Torque
+    // Verify TORQUE.
     status = DRV8711_ReadRegister(driver, DRV8711_REG_TORQUE, &readback);
     if (status != HAL_OK) {
         return status;
     }
-    if(readback != torque_reg) {
+
+    if (readback != torque_reg) {
         return HAL_ERROR;
     }
 
+    // Save verified configuration.
+    driver->expected_isgain_bits = ctrl & DRV8711_CTRL_ISGAIN_MASK;
     driver->expected_torque_bits = torque_reg & DRV8711_TORQUE_MASK;
     driver->current_configured = true;
     return HAL_OK;
@@ -298,6 +443,11 @@ HAL_StatusTypeDef DRV8711_ReadFaultStatus(DRV8711_Handle *driver, DRV8711_FaultS
         return status;
     }
 
+    // Reject an all-ones SPI response.
+    if (faults->raw_status == 0x0FFFU) {
+        return HAL_ERROR;
+    }
+    
     // Extract hardware fault and stall detection bits
     faults->fault_flags = faults->raw_status & DRV8711_STATUS_FAULT_MASK;
     faults->stall_flags = faults->raw_status & DRV8711_STATUS_STALL_MASK;
@@ -379,20 +529,20 @@ HAL_StatusTypeDef DRV8711_Enable(DRV8711_Handle *driver) {
         return HAL_ERROR;
     }
 
-    if (driver == NULL) {
-        return HAL_ERROR;
-    }
-
-    if (!driver->microstep_configured || !driver->current_configured) {
+    if (driver == NULL || !driver->microstep_configured || !driver->current_configured || !driver->decay_configured) {
         return HAL_ERROR;
     }
 
     uint16_t ctrl;
     uint16_t torque_reg;
+    uint16_t decay_reg;
     uint16_t readback;
 
     DRV8711_FaultStatus faults;
     HAL_StatusTypeDef status; 
+
+    bool stall_monitor_disabled = driver->stall_configured && ((driver->stall_config_value & DRV8711_STALL_SDTHR_MASK) == 0U);
+
 
     status = DRV8711_ReadRegister(driver, DRV8711_REG_CTRL, &ctrl);
     if (status != HAL_OK) {
@@ -405,7 +555,7 @@ HAL_StatusTypeDef DRV8711_Enable(DRV8711_Handle *driver) {
     }
 
     // Verify current sense gain
-    if ((ctrl & DRV8711_CTRL_ISGAIN_MASK) != (DRV8711_ISGAIN_CONFIG << DRV8711_CTRL_ISGAIN_SHIFT)) {
+    if ((ctrl & DRV8711_CTRL_ISGAIN_MASK) != driver->expected_isgain_bits) {
         return HAL_ERROR;
     }
 
@@ -420,13 +570,21 @@ HAL_StatusTypeDef DRV8711_Enable(DRV8711_Handle *driver) {
         return HAL_ERROR;
     }
 
+    status = DRV8711_ReadRegister(driver, DRV8711_REG_DECAY, &decay_reg);
+    if (status != HAL_OK) {
+        return status;
+    }
+    if (decay_reg != driver->decay_config_value) {
+        return HAL_ERROR;
+    }
+
     // Ensure no faults or stalls
     status = DRV8711_ReadFaultStatus(driver,& faults);
     if (status != HAL_OK) {
         return status;
     }
 
-    if (faults.fault_active || faults.stall_detected) {
+    if (faults.fault_active || driver->stall_latched || (faults.stall_detected && !stall_monitor_disabled)) {
         return HAL_ERROR;
     }
 
@@ -460,8 +618,7 @@ HAL_StatusTypeDef DRV8711_Enable(DRV8711_Handle *driver) {
     // Final fault verification.
     status = DRV8711_ReadFaultStatus(driver, &faults);
 
-    if (status != HAL_OK || faults.fault_active || faults.stall_detected || DRV8711_MotionBlocked(driver))
-    {
+    if (status != HAL_OK || faults.fault_active || driver->stall_latched || (faults.stall_detected && !stall_monitor_disabled) || DRV8711_MotionBlocked(driver)) {
         if (DRV8711_Disable(driver) != HAL_OK) {
             DRV8711_HandleFault(driver);
         }
@@ -976,6 +1133,7 @@ void DRV8711_HandleFault(DRV8711_Handle *driver) {
     driver->fault_generation++;
     driver->position_uncertain = true;
     driver->stall_configured = false;
+    driver->decay_configured = false;
     if (!driver->stall_latched) {
         driver->stall_state = DRV8711_STALL_UNAVAILABLE;
     }
@@ -1092,6 +1250,11 @@ static HAL_StatusTypeDef DRV8711_RecoverInternal(DRV8711_Handle *driver, DRV8711
         goto recovery_failed;
     }
 
+    status = DRV8711_ApplyDecayConfig(driver, driver->decay_config_value);
+    if (status != HAL_OK) {
+        goto recovery_failed;
+    }
+
     if (driver->stall_config_saved) {
         uint16_t config = driver->stall_config_value;
         uint8_t threshold = (uint8_t)(config & DRV8711_STALL_SDTHR_MASK);
@@ -1148,6 +1311,7 @@ static HAL_StatusTypeDef DRV8711_RecoverInternal(DRV8711_Handle *driver, DRV8711
         driver->current_configured = false;
         driver->step_frequency_configured = false;
         driver->stall_configured = false;
+        driver->decay_configured = false;
         driver->stall_state = driver->stall_latched ? DRV8711_STALL_CONFIRMED : DRV8711_STALL_UNAVAILABLE;
         return status;
 }
@@ -1381,6 +1545,7 @@ HAL_StatusTypeDef DRV8711_ResetHardware(DRV8711_Handle *driver, DRV8711_FaultSta
     driver->current_configured = false;
     driver->step_frequency_configured = false;
     driver->stall_configured = false;
+    driver->decay_configured = false;
 
     driver->position_uncertain = true;
     driver->stall_state = DRV8711_STALL_UNAVAILABLE;
